@@ -91,11 +91,39 @@ The throwaway store is in a temporary directory, which your system clears in tim
 
 A case id is a short code such as `UkLWZ`. Lists show it with a slug of the title, such as `UkLWZ-pin-bun-or-float`; every command ignores the slug.
 
+### A demo inbox
+
+To show someone cases with a full inbox, paste this prompt into a coding agent that has the skill installed. It works on a throwaway store, so nothing lands in your own inbox.
+
+```text
+Set up a demo cases inbox I can show someone. Keep it out of my real inbox: make a throwaway store with `store="$(mktemp -d)/demo.db"` and pass `--store "$store"` to every cases command.
+
+Open about 10 realistic cases from a few made-up agents on one project, so the inbox looks like a real day: at least one of each kind (a decision with options and a recommendation, an approval with two or three rows, a signoff, a briefing, a stuck, a question and an fyi), with a mix of blocking, today and whenever urgencies, and labels. `cases open --help` and `cases skill show --reference kinds` give the flags. Then send one message as me with `cases message --as demo`. Don't wait on any of them.
+
+Then start `cases serve --store "$store" --listen 127.0.0.1:7399 --no-open` in the background and give me the link from `cases inbox --store "$store" --print`.
+```
+
 To use it for real, keep an inbox running, with `cases serve` in a terminal or `cases service install` to start it at login, and install the skill. Your agents then open cases on their own.
 
 ## Answering
 
 **In the browser.** `cases serve` runs the web inbox at `http://127.0.0.1:7337/` and opens it. It updates as cases arrive, and refuses an answer to a question that changed while you were reading it. `cases inbox [ID]` opens it, or one case in it. See [docs/web-inbox.md](docs/web-inbox.md).
+
+Besides daylight, the default look shown above, the web inbox has two more looks, mono and keel, each in light and dark. Choose one under **options** at the top right of the inbox; the choice is kept in that browser.
+
+<table>
+<tr><th>mono</th><th>keel</th></tr>
+<tr>
+<td><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-mono-dark.png">
+  <img alt="The web inbox in the mono look" src="docs/images/inbox-mono-light.png">
+</picture></td>
+<td><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-keel-dark.png">
+  <img alt="The web inbox in the keel look" src="docs/images/inbox-keel-light.png">
+</picture></td>
+</tr>
+</table>
 
 **In the terminal.** `cases tui` shows the same inbox in the terminal. See [docs/terminal-inbox.md](docs/terminal-inbox.md).
 
