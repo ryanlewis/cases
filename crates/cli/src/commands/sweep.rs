@@ -174,7 +174,7 @@ fn report(
 /// `sweep --stale-briefings`: closes as expired, as serve does, the
 /// briefings that match and were picked up longer ago than the config
 /// file's `briefing-close-after`. Without `--yes` it only prints them. When
-/// the setting is off it says so, and does nothing. A forwarded store is
+/// none is stale, or the setting is off, it says so, and does nothing. A forwarded store is
 /// refused: the setting is the far side's.
 fn stale_briefings(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
     // The age is the far side's config file's, which this one cannot read.
@@ -195,6 +195,10 @@ fn stale_briefings(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
         .filter(|(_, case)| args.filter.matches(case))
         .collect();
     let stale = briefings::stale(&cases, after, now);
+    if stale.is_empty() {
+        eprintln!("No stale briefings to close.");
+        return Ok(());
+    }
     if !args.yes {
         for (key, case) in cases
             .iter()
@@ -207,12 +211,10 @@ fn stale_briefings(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
                 case.title()
             )?;
         }
-        if !stale.is_empty() {
-            eprintln!(
-                "{} would be closed. Pass --yes to close them.",
-                output::plural(stale.len() as u64, "briefing")
-            );
-        }
+        eprintln!(
+            "{} would be closed. Pass --yes to close them.",
+            output::plural(stale.len() as u64, "briefing")
+        );
         return Ok(());
     }
     let writer = briefings::writer();

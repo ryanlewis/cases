@@ -522,6 +522,24 @@ fn stale_briefings_are_closed_expired_after_7_days_picked_up() {
     assert_eq!(env.case(&other).state(), State::PickedUp);
 }
 
+/// With no stale briefing, `--stale-briefings` says so, with `--yes` or
+/// without, and writes nothing.
+#[test]
+fn stale_briefings_says_when_none_is_stale() {
+    let env = Env::new();
+    let young = briefing(&env, "Young", Some(6 * DAY));
+    for args in [
+        &["sweep", "--stale-briefings"][..],
+        &["sweep", "--stale-briefings", "--yes"],
+    ] {
+        let out = env.cases(args);
+        assert_eq!(out.code, 0, "{out:?}");
+        assert_eq!(out.stdout, "");
+        assert_eq!(out.stderr, "No stale briefings to close.\n");
+    }
+    assert_eq!(env.case(&young).state(), State::PickedUp);
+}
+
 /// A pickup wait of the briefing's worker, waiting while it is closed as
 /// expired, does not print it: nothing the human did is news to the agent.
 #[test]
