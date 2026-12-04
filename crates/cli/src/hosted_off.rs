@@ -216,7 +216,11 @@ pub(crate) fn one_off(text: &str) -> Result<Option<Selection>, Error> {
         Some((scheme, _))
             if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") =>
         {
-            Err(refused(&format!("{text:?}")))
+            Err(Error::new(format!(
+                "{text:?}: this cases is built without remote stores, so a store is a local \
+                 file, ssh://[user@]host[:port] or exec:<command>; to use a cases serve at \
+                 http://host[:port], set it as the config file's forward or $CASES_FORWARD"
+            )))
         }
         _ => Ok(None),
     }

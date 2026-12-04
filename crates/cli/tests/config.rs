@@ -108,27 +108,36 @@ fn config_show_prints_each_default_and_where_it_came_from() {
     let width = store.len();
     let line =
         |key: &str, value: &str, source: &str| format!("  {key:20}  {value:width$}  {source}\n");
+    // A build without remote stores, as a release is, leaves their keys out.
+    let hosted = ["server", "default-store", "token-file"];
+    let lines: String = [
+        line("store", &store, "config"),
+        line("forward", "", "default"),
+        line("forward-token-file", "", "default"),
+        line("server", "", "default"),
+        line("default-store", "", "default"),
+        line("token-file", "", "default"),
+        line("listen", "127.0.0.1:7337", "default"),
+        line("no-open", "false", "default"),
+        line("allow-hosts", "", "default"),
+        line("tailscale-logins", "", "default"),
+        line("store-tokens-file", "", "default"),
+        line("name", "Ryan", "config"),
+        line("prune-age", "720h", "default"),
+        line("briefing-close-after", "7d", "default"),
+        line("mood", "eager", "default"),
+        line("tui-stats", "auto", "default"),
+    ]
+    .into_iter()
+    .filter(|line| {
+        cfg!(feature = "remote") || !hosted.contains(&line.split_whitespace().next().unwrap())
+    })
+    .collect();
     assert_eq!(
         out.stdout,
         format!(
-            "config: {} (exists)\nThese apply when no flag overrides them.\n\n{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}{}",
+            "config: {} (exists)\nThese apply when no flag overrides them.\n\n{lines}",
             path.display(),
-            line("store", &store, "config"),
-            line("forward", "", "default"),
-            line("forward-token-file", "", "default"),
-            line("server", "", "default"),
-            line("default-store", "", "default"),
-            line("token-file", "", "default"),
-            line("listen", "127.0.0.1:7337", "default"),
-            line("no-open", "false", "default"),
-            line("allow-hosts", "", "default"),
-            line("tailscale-logins", "", "default"),
-            line("store-tokens-file", "", "default"),
-            line("name", "Ryan", "config"),
-            line("prune-age", "720h", "default"),
-            line("briefing-close-after", "7d", "default"),
-            line("mood", "eager", "default"),
-            line("tui-stats", "auto", "default"),
         )
     );
 
@@ -141,6 +150,53 @@ fn config_show_prints_each_default_and_where_it_came_from() {
         "{out}"
     );
     assert!(out.lines().nth(3).unwrap().ends_with("  env"), "{out}");
+}
+
+#[test]
+fn config_show_says_whether_the_forward_or_the_store_wins() {
+    let mut env = Env::new();
+    let store = env.path("mine.db");
+    env.set("CASES_STORE", store.to_str().unwrap());
+    let out = env.run(["config", "show"]).stdout;
+    assert!(!out.contains("wins over"), "{out}");
+
+    // $CASES_FORWARD comes before $CASES_STORE.
+    env.set("CASES_FORWARD", "ssh://devbox");
+    let out = env.run(["config", "show"]).stdout;
+    assert!(
+        out.ends_with(&format!(
+            "\nThe store is forwarded to ssh://devbox, which wins over the store {}.\n",
+            store.display()
+        )),
+        "{out}"
+    );
+
+    // $CASES_STORE comes before the config file's forward.
+    env.unset("CASES_FORWARD");
+    env.config("forward = \"ssh://devbox\"\n");
+    let out = env.run(["config", "show"]).stdout;
+    assert!(
+        out.ends_with(&format!(
+            "\nThe store is {}, which wins over the config file's forward ssh://devbox.\n",
+            store.display()
+        )),
+        "{out}"
+    );
+
+    // The config file's forward comes before its store.
+    env.unset("CASES_STORE");
+    env.config(&format!(
+        "forward = \"ssh://devbox\"\nstore = {:?}\n",
+        store.to_str().unwrap()
+    ));
+    let out = env.run(["config", "show"]).stdout;
+    assert!(
+        out.ends_with(&format!(
+            "\nThe store is forwarded to ssh://devbox, which wins over the store {}.\n",
+            store.display()
+        )),
+        "{out}"
+    );
 }
 
 #[test]
@@ -200,7 +256,9 @@ fn config_init_writes_a_template_and_refuses_to_overwrite_unless_forced() {
     env.run(["config", "init", "--force"]);
     let out = env.run(["config", "show"]);
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(out.stdout.matches("  default\n").count(), 16, "{out:?}");
+    // A build without remote stores has 3 keys fewer.
+    let keys = if cfg!(feature = "remote") { 16 } else { 13 };
+    assert_eq!(out.stdout.matches("  default\n").count(), keys, "{out:?}");
 }
 
 #[test]

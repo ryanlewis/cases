@@ -18,11 +18,22 @@ use crate::commands::{login, logout, stores};
     args_override_self = true
 )]
 pub(crate) struct Cli {
-    #[arg(
-        long,
-        global = true,
-        value_name = "STORE",
-        help = "Case store: a SQLite file; the store on another machine over ssh, \
+    #[arg(long, global = true, value_name = "STORE")]
+    #[cfg_attr(
+        not(feature = "remote"),
+        arg(
+            help = "Case store: a SQLite file; the store on another machine over ssh, \
+                    ssh://[user@]host[:port], or over a command of yours, exec:<command>. \
+                    Default: $CASES_FORWARD, then $CASES_STORE, then the config file's \
+                    forward (which also takes http://host[:port], a cases serve there), \
+                    then its store, else $XDG_DATA_HOME/cases/cases.db or \
+                    ~/.local/share/cases/cases.db."
+        )
+    )]
+    #[cfg_attr(
+        feature = "remote",
+        arg(
+            help = "Case store: a SQLite file; the store on another machine over ssh, \
                 ssh://[user@]host[:port], or over a command of yours, exec:<command>; with \
                 a server set ($CASES_SERVER or the config \
                 file's server), a store's name or id in the account; or a store's address, \
@@ -31,6 +42,7 @@ pub(crate) struct Cli {
                 serve there), then its store, then with a server the account's \
                 default store, else $XDG_DATA_HOME/cases/cases.db or \
                 ~/.local/share/cases/cases.db."
+        )
     )]
     pub(crate) store: Option<String>,
 

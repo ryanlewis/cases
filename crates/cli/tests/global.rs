@@ -190,6 +190,12 @@ fn the_last_config_flag_wins() {
 fn a_config_file_that_cannot_be_used_stops_every_command_but_config() {
     let env = Env::new();
     let path = env.config("stor = \"x\"\n");
+    // A build without remote stores, as a release is, names none of their keys.
+    let hosted = if cfg!(feature = "remote") {
+        "server, default-store, token-file, "
+    } else {
+        ""
+    };
     for args in [
         &["list"][..],
         &["show", "x"],
@@ -209,7 +215,7 @@ fn a_config_file_that_cannot_be_used_stops_every_command_but_config() {
         assert_eq!(
             out.stderr,
             format!(
-                "Error: config file {}: unknown key \"stor\" (valid keys: store, forward, forward-token-file, server, default-store, token-file, listen, no-open, allow-hosts, tailscale-logins, store-tokens-file, name, prune-age, briefing-close-after, mood, tui-stats)\n",
+                "Error: config file {}: unknown key \"stor\" (valid keys: store, forward, forward-token-file, {hosted}listen, no-open, allow-hosts, tailscale-logins, store-tokens-file, name, prune-age, briefing-close-after, mood, tui-stats)\n",
                 path.display()
             ),
             "{args:?}"

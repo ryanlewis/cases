@@ -158,7 +158,25 @@ impl Status {
 
 /// The skill as installed: frontmatter that names it, then its text.
 pub(crate) fn skill_md() -> String {
-    format!("---\nname: {NAME}\ndescription: {DESCRIPTION}\n---\n\n{BODY}")
+    format!(
+        "---\nname: {NAME}\ndescription: {DESCRIPTION}\n---\n\n{}",
+        body()
+    )
+}
+
+/// The command [`BODY`] lists among the safe ones that only a build with
+/// remote stores has.
+const STORES: &str = ", `stores`";
+
+/// The skill's text for this build. One without remote stores, as a
+/// release is, has no `stores` command, so its list of safe commands leaves
+/// it out.
+fn body() -> String {
+    if cfg!(feature = "remote") {
+        BODY.to_owned()
+    } else {
+        BODY.replacen(STORES, "", 1)
+    }
 }
 
 /// Runs the command.
@@ -443,8 +461,17 @@ mod tests {
         assert!(text.starts_with("---\nname: cases\ndescription: Use when "));
         let end = text[4..].find("\n---\n").unwrap();
         assert!(!text[..end].contains("\n\n"));
-        assert!(text.ends_with(BODY));
+        assert!(text.ends_with(&body()));
         assert!(!BODY.starts_with("---"));
+    }
+
+    #[test]
+    fn the_skill_names_stores_only_in_a_build_that_has_it() {
+        assert_eq!(BODY.matches(STORES).count(), 1);
+        let has = Cli::command()
+            .get_subcommands()
+            .any(|command| command.get_name() == "stores");
+        assert_eq!(body().contains("`stores`"), has);
     }
 
     /// The text inside code: `inline` spans, and the lines of fenced

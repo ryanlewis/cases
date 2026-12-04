@@ -71,6 +71,17 @@ pub(crate) const KEYS: [&str; 16] = [
     "tui-stats",
 ];
 
+/// The keys of a server of remote stores. A build without remote stores, as
+/// a release is, still reads them, to refuse a server by name, but neither
+/// `config show` nor `config init` names them.
+pub(crate) const HOSTED_KEYS: [&str; 3] = ["server", "default-store", "token-file"];
+
+/// Whether `config show` and `config init` name `key`: every key in a build
+/// with remote stores, and all but [`HOSTED_KEYS`] in one without.
+pub(crate) fn is_shown(key: &str) -> bool {
+    cfg!(feature = "remote") || !HOSTED_KEYS.contains(&key)
+}
+
 /// The key that also takes a TOML boolean.
 const BOOL_KEY: &str = "no-open";
 
@@ -170,7 +181,10 @@ fn read(path: &Path) -> Result<Read, String> {
         let Some(key) = KEYS.into_iter().find(|key| *key == name) else {
             return Err(format!(
                 "unknown key {name:?} (valid keys: {})",
-                KEYS.join(", ")
+                KEYS.into_iter()
+                    .filter(|key| is_shown(key))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         };
         if LIST_KEYS.contains(&key) {
@@ -295,8 +309,9 @@ pub(crate) fn default(key: &str) -> String {
 }
 
 /// Each key's value once the environment and the file are read, and where it
-/// came from: `env`, `config` or `default`. It is what a command uses when no
-/// flag gives the value, and what `config show` prints.
+/// came from: `env`, `config` or `default`, for each key [`is_shown`]. It is
+/// what a command uses when no flag gives the value, and what `config show`
+/// prints.
 ///
 /// With a server set, a store that is not a path is a store's name or id in
 /// the account, shown as it is given, and with no store given, the store is
@@ -304,6 +319,7 @@ pub(crate) fn default(key: &str) -> String {
 pub(crate) fn settings(config: &Config) -> Vec<(&'static str, String, &'static str)> {
     let server = server_text(config);
     KEYS.into_iter()
+        .filter(|key| is_shown(key))
         .map(|key| {
             let (value, source) = match key {
                 "store" => match store_text(None, config) {
@@ -374,6 +390,19 @@ pub(crate) fn forward_text(config: &Config) -> Option<(String, &'static str)> {
     .into_iter()
     .filter_map(|(text, source)| Some((text?.trim().to_owned(), source)))
     .find(|(text, _)| !text.is_empty())
+}
+
+/// Whether a forward given by `forward`, `env` or `config`, is taken before
+/// the store given by `store`, `flag`, `env` or `config`, if one is: a
+/// forward comes before a store given at the same level or below, and
+/// `--store` is always taken.
+pub(crate) fn forward_wins(forward: &str, store: Option<&str>) -> bool {
+    match store {
+        Some("flag") => false,
+        Some("env") => forward == "env",
+        // The config file's store, or none.
+        _ => true,
+    }
 }
 
 /// The file that holds the token for the server, as text:
@@ -527,11 +556,19 @@ mod tests {
     #[test]
     fn a_key_of_the_wrong_type_is_refused() {
         for (text, want) in [
+            #[cfg(feature = "remote")]
             (
                 "stor = \"x\"\n",
                 "unknown key \"stor\" (valid keys: store, forward, forward-token-file, server, \
                  default-store, token-file, listen, no-open, allow-hosts, tailscale-logins, \
                  store-tokens-file, name, prune-age, briefing-close-after, mood, tui-stats)",
+            ),
+            #[cfg(not(feature = "remote"))]
+            (
+                "stor = \"x\"\n",
+                "unknown key \"stor\" (valid keys: store, forward, forward-token-file, listen, \
+                 no-open, allow-hosts, tailscale-logins, store-tokens-file, name, prune-age, \
+                 briefing-close-after, mood, tui-stats)",
             ),
             ("store = 1\n", "key \"store\" must be a string, got number"),
             (
