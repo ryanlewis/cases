@@ -13,7 +13,7 @@ The list has five filters:
 | Filter | Shows |
 | --- | --- |
 | inbox | open and parked cases, grouped by urgency; the default |
-| in flight | cases answered and waiting for the agent, or picked up by it |
+| in flight | cases answered and waiting for the agent, or picked up by it, and messages you sent that no agent has picked up yet; not briefings |
 | done | closed and withdrawn cases |
 | all | every case |
 | briefings | briefings, until they are closed or withdrawn; open briefings show here and not in the inbox |
@@ -78,6 +78,6 @@ With `allow-hosts` set, the links cases gives name its first entry over HTTPS, s
 - Without `allow-hosts`, serve refuses any Host but its loopback address, so a rebound DNS name can't read it.
 - A write through an allowed host must come from `https://` that host, and still carries the inbox's token.
 - With `tailscale-logins` set, serve refuses a request through an allowed host unless its `Tailscale-User-Login` header names one of them. `tailscale serve` sets that header for a tailnet user; a tagged device sends none.
-- A request that came through `tailscale serve`, which always sets `X-Forwarded-Host`, needs a login whatever its Host. A request made straight to the loopback address needs none.
+- With `tailscale-logins` set, a request that came through `tailscale serve`, which always sets `X-Forwarded-Host`, needs a login whatever its Host. A request made straight to the loopback address needs none.
 - Anything that can reach `127.0.0.1:7337` directly can send `Tailscale-User-Login` too, so the check means something only because serve is on loopback.
 - Serve refuses any request `tailscale funnel` passes on (it carries `Tailscale-Funnel-Request`), so the inbox is never served to the internet.

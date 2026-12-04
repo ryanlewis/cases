@@ -66,6 +66,7 @@ This plays both sides in one shell, on a throwaway store:
 
 ```sh
 export CASES_STORE="$(mktemp -d)/try.db"
+unset CASES_FORWARD   # a forward would win over CASES_STORE
 
 # Agent: open a decision, then wait for the answer in the background.
 id=$(cases open --kind decision --urgency blocking --title "Pin bun or float?" \
@@ -83,6 +84,8 @@ cases pickup "$id" --by bun-pins
 cases close "$id" --outcome "Pinned in #12."
 cases show "$id"
 ```
+
+The throwaway store is in a temporary directory, which your system clears in time. Close the shell to go back to your own store, or your forward.
 
 `--since "$id"` makes `wait` count an answer that lands before it starts. An agent can open, wait and pick up in one command: `cases open … --worker NAME --wait`.
 
@@ -115,9 +118,9 @@ You can also drop a case an agent opened, which tells the agent to stop the work
 
 | Who runs it | Commands |
 | --- | --- |
-| The agent | `open`, `wait`, `pickup`, `close`, `amend`, `note`, `doing`, `withdraw` |
+| The agent | `open`, `wait`, `pickup`, `close`, `note`, `doing` |
 | You | `answer`, `serve`, `tui`, `inbox`, `message`, `park`, `resume`, `sweep`, `prune`, `service` |
-| Either | `list`, `show`, `status`, `config`, `skill` |
+| Either | `amend`, `withdraw` (you add `--as NAME`), `list`, `show`, `status`, `config`, `skill` |
 
 `cases <command> --help` documents each command and its flags. `cases skill show` prints the skill the agent reads.
 
