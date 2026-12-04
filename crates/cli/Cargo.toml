@@ -17,7 +17,8 @@ path = "src/main.rs"
 # `stores`, TLS, and the token in the macOS keychain. Hosted is parked, so
 # it is off by default and a release is built without it: the binary then
 # has no TLS and reaches a store only by a forward, over ssh, an `exec:`
-# command or plain `http://` to a `cases serve`. CI builds and tests it too.
+# command or plain `http://` to a `cases serve`; an `https://` forward is
+# refused. CI builds and tests it too.
 remote = ["cases-store-remote/hosted", "dep:security-framework", "dep:sha2"]
 
 [dependencies]
@@ -25,8 +26,9 @@ cases-core = { path = "../core" }
 cases-id = { path = "../id" }
 cases-store-sqlite = { path = "../store-sqlite" }
 # The store protocol: a forwarded store, over a pipe to `ssh host cases
-# dial-stdio` or an `exec:` command, or over `http://`, and with the `remote` feature a store on a hosted server,
-# over HTTPS (ST-11). Without `hosted`, it has no TLS, sign-in or account.
+# dial-stdio` or an `exec:` command, or over `http://`; with the `remote`
+# feature also https:// and a store on a hosted server (ST-11). Without
+# `hosted`, it has no TLS, sign-in or account.
 cases-store-remote = { path = "../store-remote", default-features = false }
 # Argument parsing. The default features add colour, which the CLI does not
 # use.
