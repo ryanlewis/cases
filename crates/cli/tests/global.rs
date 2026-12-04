@@ -281,6 +281,19 @@ fn help_takes_a_help_flag() {
             &["help", "skill", "-h"],
             "Usage: cases skill [OPTIONS] <COMMAND>",
         ),
+        (
+            &["help", "help", "--help"],
+            "Usage: cases help [COMMAND]...",
+        ),
+        (
+            &["help", "skill", "help", "-h"],
+            "Usage: cases skill help [COMMAND]...",
+        ),
+        (&["help", "-h", "sweep"], "Usage: cases sweep [OPTIONS]"),
+        (
+            &["help", "sweep", "-h", "--help"],
+            "Usage: cases sweep [OPTIONS]",
+        ),
     ] {
         let out = env.run(args);
         assert_eq!(out.code, 0, "{args:?}: {out:?}");

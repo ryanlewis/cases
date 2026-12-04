@@ -174,8 +174,8 @@ fn report(
 /// `sweep --stale-briefings`: closes as expired, as serve does, the
 /// briefings that match and were picked up longer ago than the config
 /// file's `briefing-close-after`. Without `--yes` it only prints them. When
-/// none is stale, or the setting is off, it says so, and does nothing. A forwarded store is
-/// refused: the setting is the far side's.
+/// none is stale, or the setting is off, it says so, and does nothing. A
+/// forwarded store is refused: the setting is the far side's.
 fn stale_briefings(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
     // The age is the far side's config file's, which this one cannot read.
     if let Target::Forward { forward } = &ctx.target {

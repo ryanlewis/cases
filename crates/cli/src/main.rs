@@ -72,26 +72,29 @@ fn main() -> ExitCode {
 
 /// The arguments to parse again when clap's `help` subcommand refused a
 /// help flag: it takes only command names, so `cases help --help`, or
-/// `cases skill help -h`, is an unknown command to it. After `help` the
-/// flag asks for the help of help, as `help help` does; after a command's
-/// name, as `cases help sweep --help`, it is dropped, and that command's
-/// help is shown.
+/// `cases skill help -h`, is an unknown command to it. Every help flag
+/// after the first `help` is dropped, so `cases help sweep --help` shows
+/// sweep's help; with no name left after `help`, it is given `help`, so
+/// `cases help --help` shows the help of help.
 fn help_of_help(args: &[OsString], error: &clap::Error) -> Option<Vec<OsString>> {
+    let is_flag = |arg: &OsString| arg == "-h" || arg == "--help";
     if error.kind() != ErrorKind::InvalidSubcommand {
         return None;
     }
-    let Some(ContextValue::String(flag)) = error.get(ContextKind::InvalidSubcommand) else {
+    let Some(ContextValue::String(refused)) = error.get(ContextKind::InvalidSubcommand) else {
         return None;
     };
-    if flag != "-h" && flag != "--help" {
+    if !is_flag(&OsString::from(refused)) {
         return None;
     }
-    let at = args.iter().position(|arg| arg == flag.as_str())?;
-    let mut args = args.to_vec();
-    if at > 0 && args[at - 1] == "help" {
-        args[at] = "help".into();
-    } else {
-        args.remove(at);
+    let help = args.iter().position(|arg| arg == "help")?;
+    let mut args: Vec<OsString> = args[..=help]
+        .iter()
+        .chain(args[help + 1..].iter().filter(|arg| !is_flag(arg)))
+        .cloned()
+        .collect();
+    if args.len() == help + 1 {
+        args.push("help".into());
     }
     Some(args)
 }
