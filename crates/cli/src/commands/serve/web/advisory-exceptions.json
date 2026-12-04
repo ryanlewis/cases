@@ -7,6 +7,13 @@
       "version": "3.4.17",
       "where": "vendored",
       "reason": "Needs SAFE_FOR_TEMPLATES. mermaid 12.3.0 never sets it: it sanitises strings with sanitize(text), sanitize(text, {FORBID_TAGS}) and sanitize(svg, {ADD_TAGS, ADD_ATTR, HTML_INTEGRATION_POINTS}), and the option appears in the vendored files only where DOMPurify reads its config. The page cannot pass dompurifyConfig: diagram.ts leaves it unset and lists it in `secure`. No template engine reads the output. Nothing to update to that is old enough to take: mermaid 12.4.1, the latest, also bundles 3.4.17."
+    },
+    {
+      "id": "GHSA-hrxw-jjj6-2g2j",
+      "package": "dompurify",
+      "version": "3.4.17",
+      "where": "vendored",
+      "reason": "Needs SAFE_FOR_TEMPLATES, which mermaid never sets (see GHSA-qm7q-q8h9-jg8q). Nothing to update to: no mermaid release bundles DOMPurify 3.5.0."
     }
   ]
 }
