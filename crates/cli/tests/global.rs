@@ -269,6 +269,50 @@ fn version_prints_the_version() {
     assert!(out.stdout.contains("Usage: cases"), "{out:?}");
 }
 
+/// A help flag given to the help command, which takes only command names,
+/// asks for its help, or after a command's name for that command's, as
+/// `--help` does anywhere else; an unknown name is still bad input.
+#[test]
+fn help_takes_a_help_flag() {
+    let env = Env::new();
+    for (args, usage) in [
+        (&["help", "--help"][..], "Usage: cases help [COMMAND]..."),
+        (&["help", "-h"], "Usage: cases help [COMMAND]..."),
+        (
+            &["skill", "help", "--help"],
+            "Usage: cases skill help [COMMAND]...",
+        ),
+        (&["help", "sweep", "--help"], "Usage: cases sweep [OPTIONS]"),
+        (
+            &["help", "skill", "-h"],
+            "Usage: cases skill [OPTIONS] <COMMAND>",
+        ),
+        (
+            &["help", "help", "--help"],
+            "Usage: cases help [COMMAND]...",
+        ),
+        (
+            &["help", "skill", "help", "-h"],
+            "Usage: cases skill help [COMMAND]...",
+        ),
+        (&["help", "-h", "sweep"], "Usage: cases sweep [OPTIONS]"),
+        (
+            &["help", "sweep", "-h", "--help"],
+            "Usage: cases sweep [OPTIONS]",
+        ),
+    ] {
+        let out = env.run(args);
+        assert_eq!(out.code, 0, "{args:?}: {out:?}");
+        assert!(out.stdout.contains(usage), "{args:?}: {out:?}");
+    }
+    let out = env.run(["help", "nope", "--help"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(
+        out.stderr.contains("unrecognized subcommand 'nope'"),
+        "{out:?}"
+    );
+}
+
 #[test]
 fn bad_input_exits_1_not_clap_s_2() {
     let env = Env::new();
