@@ -10,6 +10,8 @@ use clap::Subcommand;
 use crate::config::{self, Config};
 use crate::ctx::Ctx;
 use crate::error::Error;
+use crate::forward::Forward;
+use crate::store::{Selection, select};
 
 /// The command's arguments.
 #[derive(Debug, clap::Args)]
@@ -33,9 +35,42 @@ enum Command {
     },
 }
 
-/// The file `config init` writes: every key, commented out, with what it
-/// does. It is a valid config file that sets nothing.
-pub(crate) const TEMPLATE: &str = r#"# cases configuration
+/// The template's keys of a server of remote stores, in a build with them.
+#[cfg(feature = "remote")]
+macro_rules! hosted_template {
+    () => {
+        r#"# Server of remote stores. With it set, a store that is not a path is
+# a store's name or id in your account there, and with no store named,
+# the store is the account's default. Same as $CASES_SERVER. Default:
+# none, so the store is a local file.
+# server = "https://cases.sh"
+
+# The store on the server to use when none is named: its name or id.
+# Default: the account's default store, else the only store the token
+# opens.
+# default-store = "me"
+
+# A file that holds the token for the server, on one line. Keep it
+# private (chmod 600). Same as $CASES_TOKEN_FILE. $CASES_TOKEN comes
+# before it, and it comes before the token cases login keeps.
+# token-file = "~/.config/cases/token"
+
+"#
+    };
+}
+
+/// A build without remote stores, as a release is, has no keys for them.
+#[cfg(not(feature = "remote"))]
+macro_rules! hosted_template {
+    () => {
+        ""
+    };
+}
+
+/// The file `config init` writes: every key [`config::is_shown`], commented
+/// out, with what it does. It is a valid config file that sets nothing.
+pub(crate) const TEMPLATE: &str = concat!(
+    r#"# cases configuration
 #
 # Defaults for the flags below. Precedence is flag > environment >
 # this file > built-in default.
@@ -74,23 +109,9 @@ pub(crate) const TEMPLATE: &str = r#"# cases configuration
 # needs a token. Same as $CASES_FORWARD_TOKEN_FILE. Default: none.
 # forward-token-file = "~/.config/cases/forward-token"
 
-# Server of remote stores. With it set, a store that is not a path is
-# a store's name or id in your account there, and with no store named,
-# the store is the account's default. Same as $CASES_SERVER. Default:
-# none, so the store is a local file.
-# server = "https://cases.sh"
-
-# The store on the server to use when none is named: its name or id.
-# Default: the account's default store, else the only store the token
-# opens.
-# default-store = "me"
-
-# A file that holds the token for the server, on one line. Keep it
-# private (chmod 600). Same as $CASES_TOKEN_FILE. $CASES_TOKEN comes
-# before it, and it comes before the token cases login keeps.
-# token-file = "~/.config/cases/token"
-
-# Address cases serve listens on. Same as --listen on serve and
+"#,
+    hosted_template!(),
+    r#"# Address cases serve listens on. Same as --listen on serve and
 # service install. Loopback only.
 # listen = "127.0.0.1:7337"
 
@@ -152,7 +173,8 @@ pub(crate) const TEMPLATE: &str = r#"# cases configuration
 # Whether cases tui shows its stats strip at first: auto, text or off.
 # s shows or hides it either way. Default: auto.
 # tui-stats = "off"
-"#;
+"#
+);
 
 /// Runs the command.
 pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
@@ -218,16 +240,54 @@ fn show(ctx: &mut Ctx) -> Result<(), Error> {
     if let Err(error) = crate::commands::tui::stats::Mode::of(config.get("tui-stats")) {
         crate::ctx::warn(error);
     }
-    // A store that is a path wins over a server (ST-11), and says so.
-    if let Some((server, _)) = config::server_text(config)
-        && let Some((store, _)) = config::store_text(None, config)
-        && config::is_path(&store)
-    {
-        writeln!(
-            ctx.out,
-            "\nThe store is the file {}, which wins over the server {server}.",
-            config::expand_home(&store).display()
-        )?;
+    which_store(ctx)
+}
+
+/// Says which store the commands use when a forward or a server is set, as
+/// [`select`] picks it, with what it wins over; or warns why they cannot
+/// use one.
+fn which_store(ctx: &mut Ctx) -> Result<(), Error> {
+    let config = &ctx.config;
+    let flag = ctx.store_flag.as_deref();
+    let forward = config::forward_text(config);
+    let server = config::server_text(config);
+    if forward.is_none() && server.is_none() {
+        return Ok(());
+    }
+    let store = config::store_text(flag, config).map(|(text, _)| text);
+    match select(flag, config) {
+        Err(error) => crate::ctx::warn(error),
+        Ok(Selection::Forward(to)) => match store.filter(|text| !Forward::is_forward(text)) {
+            Some(store) => writeln!(
+                ctx.out,
+                "\nThe store is forwarded to {to}, which wins over the store {}.",
+                config::expand_home(&store).display()
+            )?,
+            None => writeln!(ctx.out, "\nThe store is forwarded to {to}.")?,
+        },
+        Ok(Selection::Local(path)) => {
+            if let Some((forward, from)) = forward {
+                let key = if from == "env" {
+                    "$CASES_FORWARD"
+                } else {
+                    "the config file's forward"
+                };
+                writeln!(
+                    ctx.out,
+                    "\nThe store is the file {}, which wins over {key} {forward}.",
+                    path.display()
+                )?;
+            }
+            // A store that is a path wins over a server (ST-11).
+            if let Some((server, _)) = server {
+                writeln!(
+                    ctx.out,
+                    "\nThe store is the file {}, which wins over the server {server}.",
+                    path.display()
+                )?;
+            }
+        }
+        Ok(Selection::Remote { .. }) => {}
     }
     Ok(())
 }
@@ -289,6 +349,11 @@ mod tests {
         assert!(loaded.error.is_none(), "{:?}", loaded.error);
         for key in config::KEYS {
             assert_eq!(loaded.get(key), None, "{key}");
+            if !config::is_shown(key) {
+                // A build without remote stores leaves their keys out.
+                assert!(!TEMPLATE.contains(&format!("\n# {key} = ")), "{key}");
+                continue;
+            }
             // Each key has a line to uncomment, which sets it.
             let line = TEMPLATE
                 .lines()

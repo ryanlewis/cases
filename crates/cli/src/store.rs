@@ -127,24 +127,18 @@ impl Target {
 pub(crate) fn select(flag: Option<&str>, config: &Config) -> Result<Selection, Error> {
     let server = || server(config);
     let store = config::store_text(flag, config);
-    if let Some((text, from)) = config::forward_text(config) {
-        let taken = match &store {
-            Some((_, "flag")) => false,
-            Some((_, "env")) => from == "env",
-            // The config file's store, or none.
-            _ => true,
-        };
-        if taken {
-            let forward = text.parse().map_err(|error: Error| {
-                let key = if from == "env" {
-                    config::FORWARD_ENV
-                } else {
-                    "the config file's forward"
-                };
-                Error::new(format!("{key}: {error}"))
-            })?;
-            return Ok(Selection::Forward(forward));
-        }
+    if let Some((text, from)) = config::forward_text(config)
+        && config::forward_wins(from, store.as_ref().map(|(_, source)| *source))
+    {
+        let forward = text.parse().map_err(|error: Error| {
+            let key = if from == "env" {
+                config::FORWARD_ENV
+            } else {
+                "the config file's forward"
+            };
+            Error::new(format!("{key}: {error}"))
+        })?;
+        return Ok(Selection::Forward(forward));
     }
     let Some((text, _)) = store else {
         return Ok(match server()? {

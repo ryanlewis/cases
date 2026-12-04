@@ -41,7 +41,7 @@ The keys:
 | `briefing-close-after` | how long a picked-up briefing stays open before serve closes it; `7d` by default |
 | `tui-stats` | how the terminal inbox's stats strip starts: `auto`, `text` or `off` |
 
-`cases config show` lists every key, with its value and its source. It also lists `server`, `default-store` and `token-file`, which only a build with the `remote` feature uses; a release leaves that feature out.
+`cases config show` lists every key, with its value and its source. With a forward set, it also says which store commands use, and what that store wins over. A build with the `remote` feature also lists `server`, `default-store` and `token-file`. A release leaves that feature out, so it lists them only when one is set, and warns that a server set there is refused.
 
 ## Briefings left open
 

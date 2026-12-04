@@ -178,8 +178,9 @@ pub(crate) fn on_server(server: Server, _: Option<&str>) -> Selection {
 /// Why `what` cannot be used.
 fn refused(what: &str) -> Error {
     Error::new(format!(
-        "{what}: this cases is built without remote stores, so it uses only a local store \
-         file"
+        "{what}: this cases is built without remote stores, so a store is a local file, \
+         ssh://[user@]host[:port] or exec:<command>; to use a cases serve at \
+         http://host[:port], set it as the config file's forward or $CASES_FORWARD"
     ))
 }
 
