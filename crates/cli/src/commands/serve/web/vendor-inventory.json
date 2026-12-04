@@ -3,14 +3,14 @@
   "bundled": [
     {
       "package": "dompurify",
-      "version": "3.4.12",
-      "file": "static/vendor/mermaid/chunks/mermaid.esm.min/chunk-FWWDAFD2.mjs",
-      "marker": "@license DOMPurify 3.4.12 "
+      "version": "3.4.17",
+      "file": "static/vendor/mermaid/chunks/mermaid.esm.min/chunk-VLFMOWSA.mjs",
+      "marker": "@license DOMPurify 3.4.17 "
     },
     {
       "package": "lodash-es",
       "version": "4.18.1",
-      "file": "static/vendor/mermaid/chunks/mermaid.esm.min/chunk-D36F7FYG.mjs",
+      "file": "static/vendor/mermaid/chunks/mermaid.esm.min/chunk-H3Y7VZGV.mjs",
       "marker": "--repo lodash/lodash#4.18.1 "
     }
   ]
