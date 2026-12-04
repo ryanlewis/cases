@@ -10,6 +10,8 @@ use clap::Subcommand;
 use crate::config::{self, Config};
 use crate::ctx::Ctx;
 use crate::error::Error;
+use crate::forward::Forward;
+use crate::store::{Selection, select};
 
 /// The command's arguments.
 #[derive(Debug, clap::Args)]
@@ -238,39 +240,54 @@ fn show(ctx: &mut Ctx) -> Result<(), Error> {
     if let Err(error) = crate::commands::tui::stats::Mode::of(config.get("tui-stats")) {
         crate::ctx::warn(error);
     }
-    let store = config::store_text(None, config);
-    let mut forwarded = false;
-    // With both a forward and a store set, which one is used.
-    if let Some((forward, from)) = config::forward_text(config)
-        && let Some((store, source)) = &store
-    {
-        let store = config::expand_home(store);
-        forwarded = config::forward_wins(from, Some(source));
-        if forwarded {
-            writeln!(
-                ctx.out,
-                "\nThe store is forwarded to {forward}, which wins over the store {}.",
-                store.display()
-            )?;
-        } else {
-            writeln!(
-                ctx.out,
-                "\nThe store is {}, which wins over the config file's forward {forward}.",
-                store.display()
-            )?;
-        }
+    which_store(ctx)
+}
+
+/// Says which store the commands use when a forward or a server is set, as
+/// [`select`] picks it, with what it wins over; or warns why they cannot
+/// use one.
+fn which_store(ctx: &mut Ctx) -> Result<(), Error> {
+    let config = &ctx.config;
+    let flag = ctx.store_flag.as_deref();
+    let forward = config::forward_text(config);
+    let server = config::server_text(config);
+    if forward.is_none() && server.is_none() {
+        return Ok(());
     }
-    // A store that is a path wins over a server (ST-11), and says so.
-    if let Some((server, _)) = config::server_text(config)
-        && let Some((store, _)) = &store
-        && !forwarded
-        && config::is_path(store)
-    {
-        writeln!(
-            ctx.out,
-            "\nThe store is the file {}, which wins over the server {server}.",
-            config::expand_home(store).display()
-        )?;
+    let store = config::store_text(flag, config).map(|(text, _)| text);
+    match select(flag, config) {
+        Err(error) => crate::ctx::warn(error),
+        Ok(Selection::Forward(to)) => match store.filter(|text| !Forward::is_forward(text)) {
+            Some(store) => writeln!(
+                ctx.out,
+                "\nThe store is forwarded to {to}, which wins over the store {}.",
+                config::expand_home(&store).display()
+            )?,
+            None => writeln!(ctx.out, "\nThe store is forwarded to {to}.")?,
+        },
+        Ok(Selection::Local(path)) => {
+            if let Some((forward, from)) = forward {
+                let key = if from == "env" {
+                    "$CASES_FORWARD"
+                } else {
+                    "the config file's forward"
+                };
+                writeln!(
+                    ctx.out,
+                    "\nThe store is the file {}, which wins over {key} {forward}.",
+                    path.display()
+                )?;
+            }
+            // A store that is a path wins over a server (ST-11).
+            if let Some((server, _)) = server {
+                writeln!(
+                    ctx.out,
+                    "\nThe store is the file {}, which wins over the server {server}.",
+                    path.display()
+                )?;
+            }
+        }
+        Ok(Selection::Remote { .. }) => {}
     }
     Ok(())
 }

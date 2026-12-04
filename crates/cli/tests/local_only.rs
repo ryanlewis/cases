@@ -40,6 +40,7 @@ fn a_server_or_a_store_s_address_is_refused() {
     let out = env.run(["list"]);
     assert_eq!(out.code, 1, "{out:?}");
     assert!(out.stderr.contains("CASES_SERVER"), "{out:?}");
+    assert!(out.stderr.contains("forward or $CASES_FORWARD"), "{out:?}");
 
     // A path still wins over a server, and is used.
     let out = env.run(env.store_args(&["list"]));
@@ -84,4 +85,39 @@ fn the_help_and_the_config_name_no_server() {
             "{key}: {template}"
         );
     }
+}
+
+#[test]
+fn config_show_names_a_server_that_is_set_and_why_it_is_refused() {
+    let mut env = Env::new();
+    env.config("server = \"https://cases.example\"\ntoken-file = \"/t\"\n");
+    let out = env.run(["config", "show"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    let keys: Vec<_> = out
+        .stdout
+        .lines()
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    assert!(
+        keys.contains(&"server") && keys.contains(&"token-file"),
+        "{out:?}"
+    );
+    assert!(!keys.contains(&"default-store"), "{out:?}");
+    assert!(
+        out.stderr.contains("the config file's server")
+            && out.stderr.contains("built without remote stores"),
+        "{out:?}"
+    );
+
+    // A path wins over it, and says so.
+    let store = env.path("mine.db");
+    env.set("CASES_STORE", store.to_str().unwrap());
+    let out = env.run(["config", "show"]);
+    assert!(
+        out.stdout.ends_with(&format!(
+            "\nThe store is the file {}, which wins over the server https://cases.example.\n",
+            store.display()
+        )),
+        "{out:?}"
+    );
 }

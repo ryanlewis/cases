@@ -177,14 +177,45 @@ fn config_show_says_whether_the_forward_or_the_store_wins() {
     let out = env.run(["config", "show"]).stdout;
     assert!(
         out.ends_with(&format!(
-            "\nThe store is {}, which wins over the config file's forward ssh://devbox.\n",
+            "\nThe store is the file {}, which wins over the config file's forward \
+             ssh://devbox.\n",
             store.display()
         )),
         "{out}"
     );
 
-    // The config file's forward comes before its store.
+    // --store comes before them all.
+    env.set("CASES_FORWARD", "ssh://devbox");
+    let flag = env.path("flag.db");
+    let out = env
+        .run(["--store", flag.to_str().unwrap(), "config", "show"])
+        .stdout;
+    assert!(
+        out.ends_with(&format!(
+            "\nThe store is the file {}, which wins over $CASES_FORWARD ssh://devbox.\n",
+            flag.display()
+        )),
+        "{out}"
+    );
+
+    // A forward alone is said too.
     env.unset("CASES_STORE");
+    env.config("");
+    let out = env.run(["config", "show"]).stdout;
+    assert!(
+        out.ends_with("\nThe store is forwarded to ssh://devbox.\n"),
+        "{out}"
+    );
+
+    // A forward that is not one is warned of, not said to win.
+    env.set("CASES_FORWARD", "devbox");
+    let out = env.run(["config", "show"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(!out.stdout.contains("forwarded"), "{out:?}");
+    assert!(out.stderr.contains("CASES_FORWARD"), "{out:?}");
+    env.unset("CASES_FORWARD");
+
+    // The config file's forward comes before its store.
     env.config(&format!(
         "forward = \"ssh://devbox\"\nstore = {:?}\n",
         store.to_str().unwrap()

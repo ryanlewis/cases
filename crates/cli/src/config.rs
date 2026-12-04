@@ -309,7 +309,7 @@ pub(crate) fn default(key: &str) -> String {
 }
 
 /// Each key's value once the environment and the file are read, and where it
-/// came from: `env`, `config` or `default`, for each key [`is_shown`]. It is
+/// came from: `env`, `config` or `default`, for each key [`is_shown`] or set. It is
 /// what a command uses when no flag gives the value, and what `config show`
 /// prints.
 ///
@@ -319,7 +319,6 @@ pub(crate) fn default(key: &str) -> String {
 pub(crate) fn settings(config: &Config) -> Vec<(&'static str, String, &'static str)> {
     let server = server_text(config);
     KEYS.into_iter()
-        .filter(|key| is_shown(key))
         .map(|key| {
             let (value, source) = match key {
                 "store" => match store_text(None, config) {
@@ -347,6 +346,9 @@ pub(crate) fn settings(config: &Config) -> Vec<(&'static str, String, &'static s
             };
             (key, value, source)
         })
+        // A key a build leaves out is still shown when it is set, since it
+        // is read: a server set is refused.
+        .filter(|(key, _, source)| is_shown(key) || *source != "default")
         .collect()
 }
 

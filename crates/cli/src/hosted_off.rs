@@ -178,8 +178,9 @@ pub(crate) fn on_server(server: Server, _: Option<&str>) -> Selection {
 /// Why `what` cannot be used.
 fn refused(what: &str) -> Error {
     Error::new(format!(
-        "{what}: this cases is built without remote stores, so it uses only a local store \
-         file"
+        "{what}: this cases is built without remote stores, so a store is a local file, \
+         ssh://[user@]host[:port] or exec:<command>; to use a cases serve at \
+         http://host[:port], set it as the config file's forward or $CASES_FORWARD"
     ))
 }
 
@@ -216,11 +217,7 @@ pub(crate) fn one_off(text: &str) -> Result<Option<Selection>, Error> {
         Some((scheme, _))
             if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") =>
         {
-            Err(Error::new(format!(
-                "{text:?}: this cases is built without remote stores, so a store is a local \
-                 file, ssh://[user@]host[:port] or exec:<command>; to use a cases serve at \
-                 http://host[:port], set it as the config file's forward or $CASES_FORWARD"
-            )))
+            Err(refused(&format!("{text:?}")))
         }
         _ => Ok(None),
     }
