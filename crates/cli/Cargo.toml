@@ -16,17 +16,19 @@ path = "src/main.rs"
 # The hosted client: stores on a server, `cases login`, `logout` and
 # `stores`, TLS, and the token in the macOS keychain. Hosted is parked, so
 # it is off by default and a release is built without it: the binary then
-# has no TLS and makes no connection but the ssh of a forwarded store. CI
-# builds and tests it too.
-remote = ["cases-store-remote/hosted", "dep:security-framework"]
+# has no TLS and reaches a store only by a forward, over ssh, an `exec:`
+# command or plain `http://` to a `cases serve`; an `https://` forward is
+# refused. CI builds and tests it too.
+remote = ["cases-store-remote/hosted", "dep:security-framework", "dep:sha2"]
 
 [dependencies]
 cases-core = { path = "../core" }
 cases-id = { path = "../id" }
 cases-store-sqlite = { path = "../store-sqlite" }
 # The store protocol: a forwarded store, over a pipe to `ssh host cases
-# dial-stdio`, and with the `remote` feature a store on a hosted server,
-# over HTTPS (ST-11). Without `hosted`, it has no TLS, sign-in or account.
+# dial-stdio` or an `exec:` command, or over `http://`; with the `remote`
+# feature also https:// and a store on a hosted server (ST-11). Without
+# `hosted`, it has no TLS, sign-in or account.
 cases-store-remote = { path = "../store-remote", default-features = false }
 # Argument parsing. The default features add colour, which the CLI does not
 # use.
@@ -57,9 +59,9 @@ getrandom = "0.4.3"
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 
 # SHA-256, for the token a kept list of a server's stores was read with
-# (SV-01), and in the tests to check the vendored files and the page's
-# policy against their hashes.
-sha2 = "=0.11.1"
+# (SV-01). Only the `remote` feature uses it; the tests have their own
+# (dev-dependencies).
+sha2 = { version = "=0.11.1", optional = true }
 
 # The stats strip's image in `cases tui`, sent to the terminal in base64.
 # Already locked by ureq.
@@ -119,6 +121,8 @@ cases-vectors = { path = "../vectors" }
 libtest-mimic = "=0.8.2"
 # Raw rows in a store, as a hand edit or a newer cases could write them.
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
+# To check the vendored files and the page's policy against their hashes.
+sha2 = "=0.11.1"
 # A home and a store of its own for each test.
 tempfile = "=3.27.0"
 # Time that a test moves by hand, for serve's timeouts.
