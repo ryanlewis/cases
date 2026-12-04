@@ -31,13 +31,14 @@ mod store;
 mod text;
 mod tokens;
 
+use std::ffi::OsString;
 use std::io;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use cases_store_sqlite::Db;
 use clap::Parser;
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 
 use crate::cli::{Cli, Reach};
 use crate::ctx::Ctx;
@@ -45,9 +46,14 @@ use crate::error::Error;
 use crate::store::{AnyStore, Selection, Target};
 
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let cli = match Cli::try_parse_from(&args) {
         Ok(cli) => cli,
         Err(error) => {
+            let error = help_of_help(&args, &error)
+                .and_then(|args| Cli::try_parse_from(args).err())
+                .filter(|help| help.kind() == ErrorKind::DisplayHelp)
+                .unwrap_or(error);
             let _ = error.print();
             // Help and the version are what was asked for. Any other parse
             // error is bad input, which exits 1 like every other failure:
@@ -62,6 +68,35 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => error.report(),
     }
+}
+
+/// The arguments to parse again when clap's `help` subcommand refused a
+/// help flag: it takes only command names, so `cases help --help`, or
+/// `cases skill help -h`, is an unknown command to it. Every help flag
+/// after the first `help` is dropped, so `cases help sweep --help` shows
+/// sweep's help; with no name left after `help`, it is given `help`, so
+/// `cases help --help` shows the help of help.
+fn help_of_help(args: &[OsString], error: &clap::Error) -> Option<Vec<OsString>> {
+    let is_flag = |arg: &OsString| arg == "-h" || arg == "--help";
+    if error.kind() != ErrorKind::InvalidSubcommand {
+        return None;
+    }
+    let Some(ContextValue::String(refused)) = error.get(ContextKind::InvalidSubcommand) else {
+        return None;
+    };
+    if !is_flag(&OsString::from(refused)) {
+        return None;
+    }
+    let help = args.iter().position(|arg| arg == "help")?;
+    let mut args: Vec<OsString> = args[..=help]
+        .iter()
+        .chain(args[help + 1..].iter().filter(|arg| !is_flag(arg)))
+        .cloned()
+        .collect();
+    if args.len() == help + 1 {
+        args.push("help".into());
+    }
+    Some(args)
 }
 
 /// Loads the config, finds the store, and runs the command.
