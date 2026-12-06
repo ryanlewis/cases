@@ -122,7 +122,7 @@ libtest-mimic = "=0.8.2"
 # Raw rows in a store, as a hand edit or a newer cases could write them.
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
 # To check the vendored files and the page's policy against their hashes.
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 # A home and a store of its own for each test.
 tempfile = "=3.27.0"
 # Time that a test moves by hand, for serve's timeouts.
