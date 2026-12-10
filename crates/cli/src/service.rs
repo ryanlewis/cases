@@ -74,11 +74,25 @@ pub(crate) struct Spec {
 }
 
 /// What a service manager command did: its exit status, `None` when a
-/// signal ended it, and its stdout and stderr together.
+/// signal ended it, its stdout, and its stderr.
 #[derive(Debug)]
 pub(crate) struct Ran {
     pub(crate) code: Option<i32>,
-    pub(crate) output: String,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
+}
+
+impl Ran {
+    /// What the command printed: its stdout and then its stderr, each
+    /// starting on a line of its own.
+    fn output(&self) -> String {
+        let mut output = self.stdout.clone();
+        if !output.is_empty() && !output.ends_with('\n') && !self.stderr.is_empty() {
+            output.push('\n');
+        }
+        output.push_str(&self.stderr);
+        output
+    }
 }
 
 /// Runs `launchctl` or `systemctl` with the arguments given. An error is a
@@ -144,11 +158,10 @@ impl Manager {
                 .args(args)
                 .output()
                 .map_err(|error| Error::new(format!("{}: {error}", program.display())))?;
-            let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
             Ok(Ran {
                 code: output.status.code(),
-                output: text,
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             })
         });
         Ok(Manager::new(system, dir, uid(), run))
@@ -286,7 +299,8 @@ impl Manager {
     /// Whether the service manager has the service: loaded in launchd, or
     /// active in systemd, counting a unit waiting to be restarted
     /// (`activating`) as active, as launchd counts a job it will restart.
-    /// It only reads.
+    /// systemd's state is what `systemctl` prints on stdout; a warning on
+    /// its stderr does not change it. It only reads.
     ///
     /// # Errors
     ///
@@ -299,7 +313,7 @@ impl Manager {
         }
         let args = ["--user", "is-active", UNIT];
         let ran = (self.run)(self.system.program(), &args)?;
-        match (self.exit_code(&args, &ran)?, ran.output.trim()) {
+        match (self.exit_code(&args, &ran)?, ran.stdout.trim()) {
             (0, _) | (_, "activating") => Ok(true),
             (_, "inactive" | "failed" | "deactivating" | "maintenance" | "unknown") => Ok(false),
             _ => Err(self.failed(&args, &ran)),
@@ -378,7 +392,8 @@ impl Manager {
             }
             None => message.push_str("killed by a signal"),
         }
-        let output = ran.output.trim();
+        let output = ran.output();
+        let output = output.trim();
         if !output.is_empty() {
             let _ = write!(message, ": {output}");
         }
@@ -732,7 +747,8 @@ mod tests {
                 });
             Ok(Ran {
                 code: Some(code),
-                output,
+                stdout: output,
+                stderr: String::new(),
             })
         });
         (run, calls)
@@ -976,7 +992,8 @@ WantedBy=default.target
                 fails.set(fails.get() - 1);
                 return Ok(Ran {
                     code: Some(5),
-                    output: "Bootstrap failed: 5: Input/output error".to_owned(),
+                    stdout: "Bootstrap failed: 5: Input/output error".to_owned(),
+                    stderr: String::new(),
                 });
             }
             Ok(ran)
@@ -1169,6 +1186,33 @@ WantedBy=default.target
         }
     }
 
+    /// The state is systemctl's stdout; a warning on its stderr changes
+    /// neither the state nor, in a failure, the order the two are shown.
+    #[test]
+    fn a_warning_on_stderr_does_not_change_the_unit_s_state() {
+        fn printing(code: i32, stdout: &'static str) -> Runner {
+            Box::new(move |_, _| {
+                Ok(Ran {
+                    code: Some(code),
+                    stdout: stdout.to_owned(),
+                    stderr: "Warning: the unit file changed on disk\n".to_owned(),
+                })
+            })
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let manager = |run| Manager::new(System::Systemd, dir.path().to_owned(), 501, run);
+        assert!(!manager(printing(3, "inactive\n")).active().unwrap());
+        assert!(manager(printing(3, "activating\n")).active().unwrap());
+        let error = manager(printing(1, "out"))
+            .active()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.ends_with("exit status 1: out\nWarning: the unit file changed on disk"),
+            "{error}"
+        );
+    }
+
     /// Ways the query can fail without saying whether the service is there:
     /// the program cannot be run, it cannot reach the service manager, or it
     /// is killed by a signal after it printed a state.
@@ -1179,7 +1223,8 @@ WantedBy=default.target
             Box::new(move |_, _| {
                 Ok(Ran {
                     code: None,
-                    output: output.to_owned(),
+                    stdout: output.to_owned(),
+                    stderr: String::new(),
                 })
             })
         }
@@ -1220,7 +1265,8 @@ WantedBy=default.target
             let run: Runner = Box::new(move |_, _| {
                 Ok(Ran {
                     code: None,
-                    output: state.to_owned(),
+                    stdout: state.to_owned(),
+                    stderr: String::new(),
                 })
             });
             let manager = Manager::new(System::Systemd, dir.path().to_owned(), 501, run);
@@ -1237,7 +1283,8 @@ WantedBy=default.target
             Box::new(|_, _| {
                 Ok(Ran {
                     code: None,
-                    output: String::new(),
+                    stdout: String::new(),
+                    stderr: String::new(),
                 })
             })
         };
