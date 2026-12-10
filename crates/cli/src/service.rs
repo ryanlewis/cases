@@ -139,8 +139,9 @@ impl Manager {
 
     /// The manager for this machine and user: the plist in
     /// `~/Library/LaunchAgents` on macOS, the unit in
-    /// `$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user` on Linux,
-    /// and the `launchctl` or `systemctl` on `$PATH`.
+    /// `$XDG_CONFIG_HOME/systemd/user` or `~/.config/systemd/user` on Linux
+    /// (each only when it is an absolute path, as systemd reads them), and
+    /// the `launchctl` or `systemctl` on `$PATH`.
     ///
     /// # Errors
     ///
@@ -403,8 +404,8 @@ impl Manager {
 
 /// The service manager of the system `os` names, as in
 /// [`env::consts::OS`], and where its plist or unit file goes, given
-/// `$HOME` and `$XDG_CONFIG_HOME`. Empty counts as unset, and so does a
-/// relative `$XDG_CONFIG_HOME`, which systemd ignores.
+/// `$HOME` and `$XDG_CONFIG_HOME`. Empty counts as unset, and on Linux so
+/// does a relative path in either, which systemd ignores.
 ///
 /// # Errors
 ///
@@ -423,10 +424,11 @@ fn system_dir(
         let base = match xdg_config.filter(|base| Path::new(base).is_absolute()) {
             Some(base) => PathBuf::from(base),
             None => home
+                .filter(|home| home.is_absolute())
                 .ok_or_else(|| {
                     Error::new(
                         "cannot find the systemd user directory: neither $XDG_CONFIG_HOME \
-                         nor $HOME is set",
+                         nor $HOME is set to an absolute path",
                     )
                 })?
                 .join(".config"),
@@ -851,16 +853,30 @@ mod tests {
     }
 
     /// systemd ignores a relative `$XDG_CONFIG_HOME`, as the XDG spec says
-    /// to, so the unit goes under `$HOME` as if it were unset.
+    /// to, and a relative `$HOME`, so each counts as unset.
     #[test]
-    fn on_linux_a_relative_xdg_config_home_is_ignored() {
-        for xdg in ["x", "./x", "x/y", "~/x"] {
+    fn on_linux_a_relative_xdg_config_home_or_home_is_ignored() {
+        let error = "cannot find the systemd user directory: neither $XDG_CONFIG_HOME nor $HOME \
+                     is set to an absolute path";
+        for relative in ["x", "./x", "x/y", "~/x"] {
             assert_eq!(
-                system_dir("linux", Some(var("/h")), Some(var(xdg))).unwrap(),
+                system_dir("linux", Some(var("/h")), Some(var(relative))).unwrap(),
                 (System::Systemd, PathBuf::from("/h/.config/systemd/user")),
-                "{xdg}"
+                "{relative}"
             );
-            assert!(system_dir("linux", None, Some(var(xdg))).is_err(), "{xdg}");
+            assert_eq!(
+                system_dir("linux", Some(var(relative)), Some(var("/x"))).unwrap(),
+                (System::Systemd, PathBuf::from("/x/systemd/user")),
+                "{relative}"
+            );
+            for (home, xdg) in [
+                (None, Some(var(relative))),
+                (Some(var(relative)), None),
+                (Some(var(relative)), Some(var(relative))),
+            ] {
+                let got = system_dir("linux", home, xdg).unwrap_err().to_string();
+                assert_eq!(got, error, "{relative}");
+            }
         }
     }
 
@@ -870,7 +886,8 @@ mod tests {
             let error = system_dir("linux", home, xdg).unwrap_err();
             assert_eq!(
                 error.to_string(),
-                "cannot find the systemd user directory: neither $XDG_CONFIG_HOME nor $HOME is set"
+                "cannot find the systemd user directory: neither $XDG_CONFIG_HOME nor $HOME is \
+                 set to an absolute path"
             );
         }
     }
