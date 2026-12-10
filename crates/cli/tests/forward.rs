@@ -1795,6 +1795,20 @@ fn a_pickup_wait_stuck_printing_is_ended_by_a_signal() {
     );
 }
 
+/// An eager pickup wait for lead, by lead.
+const EAGER_BY_LEAD: [&str; 10] = [
+    "wait",
+    "--pickup",
+    "--worker",
+    "lead",
+    "--by",
+    "lead",
+    "--mood",
+    "eager",
+    "--timeout",
+    "60s",
+];
+
 /// Sends a message to lead, and gives its id.
 fn message_to_lead(f: &Forwarding, title: &str) -> String {
     f.ok(&["message", "--as", "Ryan", "--title", title, "--to", "lead"])
@@ -1819,18 +1833,7 @@ fn picking_up_unknown(f: &Forwarding, fails: u32) -> (std::process::Child, Lines
     fs::write(f.env.path("trip"), format!("cut {fails}")).unwrap();
     let mut wait = spawn(
         f.env
-            .command([
-                "wait",
-                "--pickup",
-                "--worker",
-                "lead",
-                "--by",
-                "lead",
-                "--mood",
-                "eager",
-                "--timeout",
-                "60s",
-            ])
+            .command(EAGER_BY_LEAD)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
     );
@@ -1985,21 +1988,7 @@ fn a_pickup_wait_whose_locks_lapse_between_two_pickups_prints_the_first() {
     // its way, and passed on two seconds later, past their lease.
     fs::write(f.env.path("relay"), "1").unwrap();
     fs::write(f.env.path("trip"), "late 2").unwrap();
-    let wait = picking_up_by(
-        &f,
-        f.env.command([
-            "wait",
-            "--pickup",
-            "--worker",
-            "lead",
-            "--by",
-            "lead",
-            "--mood",
-            "eager",
-            "--timeout",
-            "60s",
-        ]),
-    );
+    let wait = picking_up_by(&f, f.env.command(EAGER_BY_LEAD));
     let (_, holder) = taken(&f, "worker-lead-");
     let far: u32 = holder.split_whitespace().next().unwrap().parse().unwrap();
     let _far = Kill(far);
