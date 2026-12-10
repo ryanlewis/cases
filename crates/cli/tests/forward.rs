@@ -1884,10 +1884,11 @@ impl Lines {
         let until = Instant::now() + within;
         while !self.seen.iter().any(|line| line.contains(text)) {
             let left = until.saturating_duration_since(Instant::now());
-            match self.lines.recv_timeout(left) {
-                Ok(line) => self.seen.push(line),
-                Err(_) => panic!("no line with {text:?}: {:?}", self.seen),
-            }
+            let line = self
+                .lines
+                .recv_timeout(left)
+                .unwrap_or_else(|_| panic!("no line with {text:?}: {:?}", self.seen));
+            self.seen.push(line);
         }
     }
 
@@ -1896,7 +1897,11 @@ impl Lines {
         while let Ok(line) = self.lines.recv_timeout(Duration::from_secs(10)) {
             self.seen.push(line);
         }
-        self.seen.iter().map(|line| format!("{line}\n")).collect()
+        let mut all = self.seen.join("\n");
+        if !all.is_empty() {
+            all.push('\n');
+        }
+        all
     }
 }
 
