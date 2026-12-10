@@ -61,7 +61,7 @@ flate2 = { version = "=1.1.11", default-features = false, features = ["rust_back
 # SHA-256, for the token a kept list of a server's stores was read with
 # (SV-01). Only the `remote` feature uses it; the tests have their own
 # (dev-dependencies).
-sha2 = { version = "=0.11.1", optional = true }
+sha2 = { version = "=0.11.3", optional = true }
 
 # The stats strip's image in `cases tui`, sent to the terminal in base64.
 # Already locked by ureq.
@@ -106,11 +106,11 @@ security-framework = { version = "=3.7.0", default-features = false, optional = 
 # leaving the JavaScript the browser runs. Pinned with `=`: oxc's API changes
 # between minor versions, so each bump is a deliberate one.
 [build-dependencies]
-oxc_allocator = "=0.160.0"
-oxc_ast = "=0.160.0"
-oxc_ast_visit = "=0.160.0"
-oxc_parser = "=0.160.0"
-oxc_span = "=0.160.0"
+oxc_allocator = "=0.161.0"
+oxc_ast = "=0.161.0"
+oxc_ast_visit = "=0.161.0"
+oxc_parser = "=0.161.0"
+oxc_span = "=0.161.0"
 # build.rs gzips the vendored mermaid (web/static/vendor/mermaid/).
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 
@@ -129,11 +129,11 @@ tempfile = "=3.27.0"
 tokio = { version = "=1.54.1", features = ["io-util", "macros", "rt", "test-util"] }
 # The type strip's own tests (tests/strip.rs), and the check that what the
 # page serves is JavaScript. The same pins as the build's.
-oxc_allocator = "=0.160.0"
-oxc_ast = "=0.160.0"
-oxc_ast_visit = "=0.160.0"
-oxc_parser = "=0.160.0"
-oxc_span = "=0.160.0"
+oxc_allocator = "=0.161.0"
+oxc_ast = "=0.161.0"
+oxc_ast_visit = "=0.161.0"
+oxc_parser = "=0.161.0"
+oxc_span = "=0.161.0"
 
 [lints]
 workspace = true
