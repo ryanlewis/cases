@@ -406,12 +406,19 @@ fn row(stdout: &str, key: &str) -> String {
 
 /// With a server set, a store that is not a path is a store in the account,
 /// shown as it is given; no store is the account's default; and a path is
-/// still a path (ST-11).
+/// still a path (ST-11). A build without remote stores refuses a server, so
+/// this is the remote build's alone.
 #[test]
+#[cfg(feature = "remote")]
 fn config_show_gives_a_store_in_the_account_with_a_server_set() {
     let mut env = Env::new();
     env.set("CASES_SERVER", "https://cases.example");
-    let store = |env: &Env| row(&env.run(["config", "show"]).stdout, "store");
+    let store = |env: &Env| {
+        let out = env.run(["config", "show"]);
+        assert_eq!(out.code, 0, "{out:?}");
+        assert_eq!(out.stderr, "", "{out:?}");
+        row(&out.stdout, "store")
+    };
     env.config("store = \" work \"\n");
     assert_eq!(store(&env), "work config");
     env.config("");
