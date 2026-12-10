@@ -826,15 +826,20 @@ fn a_device_poll_that_fails_warns_once_and_polls_on() {
     home.fake.approve_device(&code).unwrap();
     let out = running.finish();
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(
-        out.stderr
-            .matches("; polling again until the code runs out")
-            .count(),
-        1,
+    // The lost answer is warned of once; the server's failure after it is not.
+    let url = home.fake.url();
+    let warnings: Vec<&str> = out
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("warning: "))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{out:?}");
+    assert!(
+        warnings[0].starts_with(&format!("warning: {url}: could not reach {url}: ")),
         "{out:?}"
     );
     assert!(
-        out.stderr.contains(&format!("{}: ", home.fake.url())),
+        warnings[0].ends_with("; polling again until the code runs out"),
         "{out:?}"
     );
     assert!(out.stdout.starts_with("Signed in to "), "{out:?}");
@@ -895,10 +900,16 @@ fn a_token_file_that_cannot_be_written_revokes_the_new_token() {
     assert!(out.stdout.is_empty(), "{out:?}");
 }
 
+/// A sign-in whose last word cannot be printed exits 1, but has taken
+/// effect all the same: the new token is written to the file, or kept
+/// with the one it replaces revoked.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_sign_in_that_cannot_print_exits_1() {
     for file in [false, true] {
         let home = Home::new();
+        let old = mint(&home.fake);
+        keep_login(&home, &old, None);
         let path = home.env.path("token");
         let mut args = vec!["login", "--device"];
         if file {
@@ -909,6 +920,24 @@ fn a_sign_in_that_cannot_print_exits_1() {
         let out = running.finish();
         assert_eq!(out.code, 1, "{out:?}");
         assert!(out.stderr.contains("No space left on device"), "{out:?}");
+        let minted = home.minted();
+        assert_eq!(minted.len(), 2, "{minted:?}");
+        let new = &minted[1];
+        assert!(!new.revoked, "{minted:?}");
+        let kept = fs::read_to_string(home.credentials()).unwrap();
+        if file {
+            // The token is in the file, and the login is left alone.
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                format!("{}\n", new.token)
+            );
+            assert!(!minted[0].revoked, "{minted:?}");
+            assert!(kept.contains(&old) && !kept.contains(&new.token));
+        } else {
+            // The new token is kept, and the old one revoked.
+            assert!(minted[0].revoked, "{minted:?}");
+            assert!(kept.contains(&new.token) && !kept.contains(&old));
+        }
     }
 }
 
