@@ -23,7 +23,7 @@ serde_json = { version = "1.0.151", default-features = false, features = ["alloc
 cases-vectors = { path = "../vectors" }
 libtest-mimic = "=0.8.2"
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = "=1.0.154"
+serde_json = "=1.0.157"
 
 [[test]]
 name = "vectors"
