@@ -35,7 +35,7 @@ cases-store-remote = { path = "../store-remote", default-features = false }
 clap = { version = "4.6.7", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 # JSON output. `raw_value` puts each event's record in `show --json` as it is
 # stored.
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["raw_value"] }
 # The config file. Only reading it: the default features add writing TOML.
 toml = { version = "1.1.6", default-features = false, features = ["std", "parse", "serde"] }
