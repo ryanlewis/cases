@@ -83,9 +83,15 @@ pub(crate) struct Ran {
 }
 
 impl Ran {
-    /// What the command printed: its stdout and then its stderr.
+    /// What the command printed: its stdout and then its stderr, each
+    /// starting on a line of its own.
     fn output(&self) -> String {
-        format!("{}{}", self.stdout, self.stderr)
+        let mut output = self.stdout.clone();
+        if !output.is_empty() && !output.ends_with('\n') && !self.stderr.is_empty() {
+            output.push('\n');
+        }
+        output.push_str(&self.stderr);
+        output
     }
 }
 
@@ -1178,6 +1184,33 @@ WantedBy=default.target
                 fake_manager(System::Systemd, &[("systemctl --user is-active", 3, state)]);
             assert!(!manager.active().unwrap(), "{state:?}");
         }
+    }
+
+    /// The state is systemctl's stdout; a warning on its stderr changes
+    /// neither the state nor, in a failure, the order the two are shown.
+    #[test]
+    fn a_warning_on_stderr_does_not_change_the_unit_s_state() {
+        fn printing(code: i32, stdout: &'static str) -> Runner {
+            Box::new(move |_, _| {
+                Ok(Ran {
+                    code: Some(code),
+                    stdout: stdout.to_owned(),
+                    stderr: "Warning: the unit file changed on disk\n".to_owned(),
+                })
+            })
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let manager = |run| Manager::new(System::Systemd, dir.path().to_owned(), 501, run);
+        assert!(!manager(printing(3, "inactive\n")).active().unwrap());
+        assert!(manager(printing(3, "activating\n")).active().unwrap());
+        let error = manager(printing(1, "out"))
+            .active()
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.ends_with("exit status 1: out\nWarning: the unit file changed on disk"),
+            "{error}"
+        );
     }
 
     /// Ways the query can fail without saying whether the service is there:

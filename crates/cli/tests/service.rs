@@ -1176,7 +1176,9 @@ fn a_warning_on_stderr_does_not_change_the_state() {
             "#!/bin/sh\necho {state}\necho 'Warning: the unit file changed on disk' >&2\nexit 3\n"
         ));
         let out = service.run(&[]);
-        assert!(out.code == 0 || out.code == 1, "{state}: {out:?}");
+        // Nothing is installed, so status exits 1 whatever the state.
+        assert_eq!(out.code, 1, "{state}: {out:?}");
+        assert!(!out.stderr.contains("exit status 3"), "{state}: {out:?}");
         assert!(
             out.stdout.contains(&format!("\nLoaded:    {loaded}")),
             "{state}: {out:?}"
