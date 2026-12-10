@@ -25,7 +25,8 @@ C4 does not include `cases login` (C5), the listening wait with 300 s polls (C7)
 | Crate | Why |
 | --- | --- |
 | `cases-core` | the trait, the types, `Case::fold`, `Category::from_name`, `Error::new` |
-| `ureq` 3, features `rustls` and nothing else that is optional | the HTTP client: blocking, small, TLS by rustls with the ring provider |
+| `ureq` 3, features `rustls-no-provider` and `rustls-webpki-roots` and nothing else that is optional | the HTTP client: blocking, small, TLS by rustls |
+| `rustls` with `ring` | the crypto provider the client hands ureq's rustls: ureq's own `rustls` feature brings aws-lc-rs, a C build |
 | `serde`, `serde_json` | the wire shapes |
 | `webpki-roots` (through ureq) | the root certificates. CDLA-Permissive-2.0 (open question 3) |
 

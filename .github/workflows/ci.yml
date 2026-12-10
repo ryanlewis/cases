@@ -75,6 +75,19 @@ jobs:
             exit 1
           fi
 
+      # TLS is rustls with the ring provider: aws-lc-rs would add a C
+      # build (aws-lc-sys, cmake) to every target.
+      - name: Keep aws-lc out of the hosted client
+        run: |
+          for args in "-p cases --features remote" "-p cases-store-remote"; do
+            # shellcheck disable=SC2086
+            tree=$(cargo tree $args -e normal --locked --prefix none)
+            if grep -E '^aws-lc-(rs|sys) ' <<<"$tree"; then
+              echo "cargo tree $args depends on aws-lc" >&2
+              exit 1
+            fi
+          done
+
       # The remote store is a client of a hosted store: no SQLite and no
       # async runtime in it. Its tests' fake server keeps its stores in
       # cases-store-sqlite, a dev-dependency, which this tree leaves out.

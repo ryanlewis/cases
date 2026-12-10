@@ -279,6 +279,21 @@ impl Client {
         limits: Limits,
         config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
     ) -> Client {
+        // TLS by rustls with the ring provider, given here: ureq's own
+        // `rustls` feature would bring aws-lc-rs.
+        #[cfg(feature = "hosted")]
+        #[expect(
+            deprecated,
+            reason = "rustls deprecates ring's provider for lacking post-quantum key \
+                      exchange; ring keeps the build free of aws-lc-rs's C"
+        )]
+        let config = config.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .unversioned_rustls_crypto_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .build(),
+        );
         let agent = config
             .http_status_as_error(false)
             .max_redirects(0)
@@ -1030,6 +1045,23 @@ mod tests {
         assert_eq!(SIGNIN_TIMEOUT, Duration::from_secs(30));
         assert_eq!(limits.signin, SIGNIN_TIMEOUT);
         assert_eq!(limits.exchange_retries, EXCHANGE_RETRIES);
+    }
+
+    /// ureq takes rustls with no provider of its own, so an agent without
+    /// one panics at its first https connection.
+    #[cfg(feature = "hosted")]
+    #[test]
+    fn every_hosted_agent_has_a_crypto_provider() {
+        let server: Server = "https://cases.sh".parse().unwrap();
+        let token: Token = format!("csu_{}", "a".repeat(36)).parse().unwrap();
+        for client in [
+            Client::new(server.clone(), token.clone()),
+            Client::unauthenticated(server.clone(), Limits::default()),
+            Client::forward(server, Some(token)),
+        ] {
+            let tls = client.agent.config().tls_config();
+            assert!(tls.unversioned_rustls_crypto_provider().is_some());
+        }
     }
 
     #[test]
