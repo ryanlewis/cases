@@ -1163,3 +1163,23 @@ fn a_query_killed_after_it_printed_is_an_error() {
         assert!(!out.stdout.contains("Loaded:"), "{state}: {out:?}");
     }
 }
+
+/// The state `systemctl is-active` prints is its stdout alone: a warning
+/// on its stderr does not turn a unit that is not running into an error,
+/// or one that is coming back into one that is not.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_warning_on_stderr_does_not_change_the_state() {
+    let service = Service::new();
+    for (state, loaded) in [("inactive", "no"), ("activating", "yes")] {
+        service.replace_manager(&format!(
+            "#!/bin/sh\necho {state}\necho 'Warning: the unit file changed on disk' >&2\nexit 3\n"
+        ));
+        let out = service.run(&[]);
+        assert!(out.code == 0 || out.code == 1, "{state}: {out:?}");
+        assert!(
+            out.stdout.contains(&format!("\nLoaded:    {loaded}")),
+            "{state}: {out:?}"
+        );
+    }
+}
