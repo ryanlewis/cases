@@ -403,7 +403,8 @@ impl Manager {
 
 /// The service manager of the system `os` names, as in
 /// [`env::consts::OS`], and where its plist or unit file goes, given
-/// `$HOME` and `$XDG_CONFIG_HOME`. Empty counts as unset.
+/// `$HOME` and `$XDG_CONFIG_HOME`. Empty counts as unset, and so does a
+/// relative `$XDG_CONFIG_HOME`, which systemd ignores.
 ///
 /// # Errors
 ///
@@ -419,7 +420,7 @@ fn system_dir(
             home.ok_or_else(|| Error::new("cannot find ~/Library/LaunchAgents: $HOME is not set"))?;
         Ok((System::Launchd, home.join("Library").join("LaunchAgents")))
     } else if os == "linux" {
-        let base = match xdg_config.filter(|base| !base.is_empty()) {
+        let base = match xdg_config.filter(|base| Path::new(base).is_absolute()) {
             Some(base) => PathBuf::from(base),
             None => home
                 .ok_or_else(|| {
@@ -847,6 +848,20 @@ mod tests {
             system_dir("linux", Some(var("/h")), Some(var(""))).unwrap(),
             home
         );
+    }
+
+    /// systemd ignores a relative `$XDG_CONFIG_HOME`, as the XDG spec says
+    /// to, so the unit goes under `$HOME` as if it were unset.
+    #[test]
+    fn on_linux_a_relative_xdg_config_home_is_ignored() {
+        for xdg in ["x", "./x", "x/y", "~/x"] {
+            assert_eq!(
+                system_dir("linux", Some(var("/h")), Some(var(xdg))).unwrap(),
+                (System::Systemd, PathBuf::from("/h/.config/systemd/user")),
+                "{xdg}"
+            );
+            assert!(system_dir("linux", None, Some(var(xdg))).is_err(), "{xdg}");
+        }
     }
 
     #[test]
