@@ -32,7 +32,7 @@ serde_json = "=1.0.157"
 # helpers. A forwarded store speaks HTTP/1.1 over a pipe, through the
 # client's transport API (`ureq::unversioned`), which is why ureq is pinned
 # with `=`: that API is outside ureq's semver.
-ureq = { version = "=3.6.0", default-features = false }
+ureq = { version = "=3.5.2", default-features = false }
 
 # A dropped connection's child is killed with its process group, so that
 # what an `exec:` forward's shell started goes too. The cli builds it
@@ -53,7 +53,7 @@ rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled
 # A directory of its own for each of the fake's stores.
 tempfile = "=3.27.0"
 # The fake checks a sign-in's PKCE challenge.
-sha2 = "=0.11.1"
+sha2 = "=0.11.3"
 
 [lints]
 workspace = true
