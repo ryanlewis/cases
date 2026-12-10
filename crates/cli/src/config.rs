@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -133,7 +134,8 @@ pub(crate) fn load(flag: Option<&str>) -> Config {
             None => {
                 return Config {
                     error: Some(Error::new(
-                        "cannot find the config file: neither $XDG_CONFIG_HOME nor $HOME is set",
+                        "cannot find the config file: neither an absolute $XDG_CONFIG_HOME nor \
+                         $HOME is set",
                     )),
                     ..Config::default()
                 };
@@ -472,12 +474,24 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
 }
 
 /// The directory `$var` names, else `$HOME` joined with `under`, or `None`
-/// when neither is set.
+/// when neither is set. A relative `$var` counts as unset: see
+/// [`base_dir_from`].
 fn base_dir(var: &str, under: &[&str]) -> Option<PathBuf> {
-    if let Some(dir) = env::var_os(var).filter(|dir| !dir.is_empty()) {
-        return Some(dir.into());
+    base_dir_from(env::var_os(var), home(), under)
+}
+
+/// The directory `value`, an XDG base directory variable's, names, else
+/// `home` joined with `under`, or `None` when there is neither. An empty or
+/// relative `value` counts as unset, as the XDG Base Directory spec says.
+fn base_dir_from(
+    value: Option<OsString>,
+    home: Option<PathBuf>,
+    under: &[&str],
+) -> Option<PathBuf> {
+    if let Some(dir) = value.map(PathBuf::from).filter(|dir| dir.is_absolute()) {
+        return Some(dir);
     }
-    let mut dir = home()?;
+    let mut dir = home?;
     dir.extend(under);
     Some(dir)
 }
@@ -508,6 +522,35 @@ pub(crate) fn expand_home(path: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The XDG variable when it is an absolute path, else `$HOME` and
+    /// `under`, else nothing.
+    #[test]
+    fn a_base_dir_is_the_absolute_variable_then_home() {
+        let home = || Some(PathBuf::from("/h"));
+        let under = [".local", "share"];
+        let var = |text: &str| Some(OsString::from(text));
+        assert_eq!(
+            base_dir_from(var("/x"), home(), &under),
+            Some(PathBuf::from("/x"))
+        );
+        assert_eq!(
+            base_dir_from(var("/x"), None, &under),
+            Some(PathBuf::from("/x"))
+        );
+        for unset in [None, var(""), var("x"), var("./x"), var("~/x")] {
+            assert_eq!(
+                base_dir_from(unset.clone(), home(), &under),
+                Some(PathBuf::from("/h/.local/share")),
+                "{unset:?}"
+            );
+            assert_eq!(
+                base_dir_from(unset.clone(), None, &under),
+                None,
+                "{unset:?}"
+            );
+        }
+    }
 
     fn config(text: &str) -> Result<BTreeMap<&'static str, String>, String> {
         read_text(text).map(|(values, _)| values)

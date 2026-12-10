@@ -441,7 +441,7 @@ fn config_with_nowhere_for_the_file_says_so() {
         assert_eq!(out.stdout, "", "{command}: {out:?}");
         assert!(
             out.stderr
-                .contains("neither $XDG_CONFIG_HOME nor $HOME is set"),
+                .contains("neither an absolute $XDG_CONFIG_HOME nor $HOME is set"),
             "{command}: {out:?}"
         );
     }
@@ -483,4 +483,34 @@ fn config_init_names_what_it_cannot_write() {
         "{out:?}"
     );
     assert!(dir.is_dir());
+}
+
+/// A relative `$XDG_CONFIG_HOME` or `$XDG_DATA_HOME` counts as unset, as
+/// the XDG Base Directory spec says: the config file and the default store
+/// are under `$HOME`, wherever cases runs from.
+#[test]
+fn a_relative_xdg_directory_is_ignored() {
+    let mut env = Env::new();
+    env.set("XDG_CONFIG_HOME", "rel-config");
+    env.set("XDG_DATA_HOME", "rel-data");
+    let home = env.path("home");
+    let out = env.run(["config", "path"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(
+        out.stdout,
+        format!(
+            "{} (not found)\n",
+            home.join(".config/cases/config.toml").display()
+        )
+    );
+    let out = env.run(["config", "show"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    let store = home.join(".local/share/cases/cases.db");
+    assert!(
+        out.stdout.contains(&format!(
+            "  store                 {}  default\n",
+            store.display()
+        )),
+        "{out:?}"
+    );
 }

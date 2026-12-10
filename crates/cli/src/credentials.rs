@@ -94,13 +94,14 @@ fn keychain_on() -> bool {
 ///
 /// # Errors
 ///
-/// When neither `$XDG_CONFIG_HOME` nor `$HOME` is set.
+/// When neither an absolute `$XDG_CONFIG_HOME` nor `$HOME` is set.
 pub(crate) fn file() -> Result<PathBuf, Error> {
     config::config_dir()
         .map(|dir| dir.join("credentials.toml"))
         .ok_or_else(|| {
             Error::new(
-                "cannot find the credentials file: neither $XDG_CONFIG_HOME nor $HOME is set",
+                "cannot find the credentials file: neither an absolute $XDG_CONFIG_HOME nor \
+                 $HOME is set",
             )
         })
 }
