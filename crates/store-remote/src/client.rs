@@ -1047,6 +1047,23 @@ mod tests {
         assert_eq!(limits.exchange_retries, EXCHANGE_RETRIES);
     }
 
+    /// ureq takes rustls with no provider of its own, so an agent without
+    /// one panics at its first https connection.
+    #[cfg(feature = "hosted")]
+    #[test]
+    fn every_hosted_agent_has_a_crypto_provider() {
+        let server: Server = "https://cases.sh".parse().unwrap();
+        let token: Token = format!("csu_{}", "a".repeat(36)).parse().unwrap();
+        for client in [
+            Client::new(server.clone(), token.clone()),
+            Client::unauthenticated(server.clone(), Limits::default()),
+            Client::forward(server, Some(token)),
+        ] {
+            let tls = client.agent.config().tls_config();
+            assert!(tls.unversioned_rustls_crypto_provider().is_some());
+        }
+    }
+
     #[test]
     fn the_agent_follows_no_redirect_and_keeps_the_environment_s_proxy() {
         let server = "https://cases.sh".parse().unwrap();
