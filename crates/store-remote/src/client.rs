@@ -279,6 +279,22 @@ impl Client {
         limits: Limits,
         config: ureq::config::ConfigBuilder<ureq::typestate::AgentScope>,
     ) -> Client {
+        // TLS by rustls with the ring provider, given here: ureq's own
+        // `rustls` feature would bring aws-lc-rs.
+        #[cfg(feature = "hosted")]
+        #[expect(
+            deprecated,
+            reason = "rustls deprecates ring's provider for lacking post-quantum key \
+                      exchange; ring keeps the build free of aws-lc-rs's C"
+        )]
+        let config = config.tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::Rustls)
+                .unversioned_rustls_crypto_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .build(),
+        );
         let agent = config
             .http_status_as_error(false)
             .max_redirects(0)
