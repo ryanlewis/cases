@@ -72,11 +72,16 @@ impl Home {
 
     /// Starts `cases` with `args`, its stderr read as it comes.
     fn start(&self, args: &[&str]) -> Running {
+        self.start_to(args, Stdio::piped())
+    }
+
+    /// As [`Home::start`], with stdout sent to `stdout`.
+    fn start_to(&self, args: &[&str], stdout: Stdio) -> Running {
         let mut child = spawn(
             self.env
                 .command(args)
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
+                .stdout(stdout)
                 .stderr(Stdio::piped()),
         );
         let stderr = child.stderr.take().unwrap();
@@ -742,6 +747,173 @@ fn slow_down_widens_the_device_s_interval() {
         "{:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn a_device_start_the_server_refuses_exits_1() {
+    for (fault, want) in [
+        (
+            Fault::Rate(None),
+            "too many sign-ins are waiting on the server; try again in a few minutes",
+        ),
+        (
+            Fault::Refuse(400, "request"),
+            "the server refused the request: the fake refused",
+        ),
+    ] {
+        let home = Home::new();
+        home.fake.fault(fault);
+        let out = home.run(&["login", "--device"]);
+        assert_eq!(out.code, 1, "{out:?}");
+        assert!(
+            out.stderr
+                .ends_with(&format!("Error: {}: {want}\n", home.fake.url())),
+            "{out:?}"
+        );
+        assert!(home.fake.user_codes().is_empty());
+        assert!(home.minted().is_empty());
+        assert!(!home.credentials().exists());
+    }
+}
+
+#[test]
+fn a_device_code_that_runs_out_ends_without_a_poll() {
+    let home = Home::new();
+    // The start's answer gives the code a second to live.
+    home.fake.fault(Fault::Body(
+        serde_json::json!({
+            "device_code": "ac_fake.device0",
+            "user_code": "BBBB-BBBB",
+            "verification_uri": format!("{}/device", home.fake.url()),
+            "interval": 1,
+            "expires_in": 1,
+        })
+        .to_string(),
+    ));
+    let out = home.run(&["login", "--device"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("The code lasts 1 minute. Type it only if you started this sign-in."),
+        "{out:?}"
+    );
+    assert!(
+        out.stderr.ends_with(
+            "Error: the code ran out before it was approved: run cases login --device again\n"
+        ),
+        "{out:?}"
+    );
+    assert!(
+        !home
+            .fake
+            .lines()
+            .iter()
+            .any(|line| line.starts_with("POST /v1/cli/device/token ")),
+        "{:?}",
+        home.fake.lines()
+    );
+    assert!(!home.credentials().exists());
+}
+
+#[test]
+fn a_device_poll_that_fails_warns_once_and_polls_on() {
+    let home = Home::new();
+    let running = home.start(&["login", "--device"]);
+    let code = home.user_code();
+    // A lost answer and a server's failure, then the approval.
+    home.fake.fault(Fault::Hangup);
+    home.fake.fault(Fault::Status(500));
+    home.fake.approve_device(&code).unwrap();
+    let out = running.finish();
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(
+        out.stderr
+            .matches("; polling again until the code runs out")
+            .count(),
+        1,
+        "{out:?}"
+    );
+    assert!(
+        out.stderr.contains(&format!("{}: ", home.fake.url())),
+        "{out:?}"
+    );
+    assert!(out.stdout.starts_with("Signed in to "), "{out:?}");
+    assert!(home.credentials().exists());
+}
+
+#[test]
+fn a_device_poll_the_server_refuses_exits_1() {
+    for (fault, want) in [
+        (
+            Fault::Refuse(400, "invalid_grant"),
+            "the server refused the sign-in: the fake refused",
+        ),
+        (Fault::Garbage, "the server's answer (200) is not the API's"),
+    ] {
+        let home = Home::new();
+        let running = home.start(&["login", "--device"]);
+        let code = home.user_code();
+        home.fake.fault(fault);
+        home.fake.approve_device(&code).unwrap();
+        let out = running.finish();
+        assert_eq!(out.code, 1, "{out:?}");
+        assert!(
+            out.stderr
+                .contains(&format!("Error: {}: {want}", home.fake.url())),
+            "{out:?}"
+        );
+        assert!(home.minted().is_empty());
+        assert!(!home.credentials().exists());
+    }
+}
+
+#[test]
+fn a_token_file_that_cannot_be_written_revokes_the_new_token() {
+    let home = Home::new();
+    let path = home.env.path("token");
+    fs::write(&path, "an old token\n").unwrap();
+    let file = path.to_str().unwrap();
+    let running = home.start(&["login", "--device", "--file", file, "--force"]);
+    // A directory where the temporary file beside it would go.
+    let partial = home.env.path(&format!("token.{}.tmp", running.child.id()));
+    fs::create_dir(&partial).unwrap();
+    home.fake.approve_device(&home.user_code()).unwrap();
+    let out = running.finish();
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(
+        out.stderr.contains(&format!("{file} cannot be written: ")),
+        "{out:?}"
+    );
+    assert!(
+        out.stderr
+            .contains("Nothing was kept, and the new token is revoked."),
+        "{out:?}"
+    );
+    assert!(home.minted()[0].revoked);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "an old token\n");
+    assert!(partial.is_dir());
+    assert!(out.stdout.is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_sign_in_that_cannot_print_exits_1() {
+    for file in [false, true] {
+        let home = Home::new();
+        let path = home.env.path("token");
+        let mut args = vec!["login", "--device"];
+        if file {
+            args.extend(["--file", path.to_str().unwrap()]);
+        }
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+        let running = home.start_to(&args, Stdio::from(full));
+        home.fake.approve_device(&home.user_code()).unwrap();
+        let out = running.finish();
+        assert_eq!(out.code, 1, "{out:?}");
+        assert!(out.stderr.contains("No space left on device"), "{out:?}");
+    }
 }
 
 #[test]
