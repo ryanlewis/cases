@@ -76,7 +76,7 @@ impl Home {
     }
 
     /// As [`Home::start`], with stdout sent to `stdout`.
-    fn start_to(&self, args: &[&str], stdout: Stdio) -> Running {
+    fn start_to(&self, args: &[&str], stdout: impl Into<Stdio>) -> Running {
         let mut child = spawn(
             self.env
                 .command(args)
@@ -904,11 +904,7 @@ fn a_sign_in_that_cannot_print_exits_1() {
         if file {
             args.extend(["--file", path.to_str().unwrap()]);
         }
-        let full = fs::OpenOptions::new()
-            .write(true)
-            .open("/dev/full")
-            .unwrap();
-        let running = home.start_to(&args, Stdio::from(full));
+        let running = home.start_to(&args, fs::File::create("/dev/full").unwrap());
         home.fake.approve_device(&home.user_code()).unwrap();
         let out = running.finish();
         assert_eq!(out.code, 1, "{out:?}");
