@@ -289,7 +289,6 @@ impl Client {
         )]
         let config = config.tls_config(
             ureq::tls::TlsConfig::builder()
-                .provider(ureq::tls::TlsProvider::Rustls)
                 .unversioned_rustls_crypto_provider(Arc::new(
                     rustls::crypto::ring::default_provider(),
                 ))
