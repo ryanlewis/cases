@@ -367,3 +367,113 @@ fn config_show_warns_of_a_tui_stats_that_is_not_one() {
     env.config("tui-stats = \"text\"\n");
     assert_eq!(env.run(["config", "show"]).stderr, "");
 }
+
+/// The forward's token file is shown as the store is: from the environment
+/// before the file, with a leading ~ expanded.
+#[test]
+fn config_show_gives_the_forward_token_file_and_where_it_came_from() {
+    let mut env = Env::new();
+    env.config("forward-token-file = \"~/forward.token\"\n");
+    let out = env.run(["config", "show"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    let file = env.path("home").join("forward.token");
+    assert_eq!(
+        row(&out.stdout, "forward-token-file"),
+        format!("{} config", file.display())
+    );
+
+    let file = env.path("env.token");
+    env.set("CASES_FORWARD_TOKEN_FILE", file.to_str().unwrap());
+    let out = env.run(["config", "show"]);
+    assert_eq!(
+        row(&out.stdout, "forward-token-file"),
+        format!("{} env", file.display())
+    );
+}
+
+/// The value and source `config show` gives `key`, as one line with single
+/// spaces.
+fn row(stdout: &str, key: &str) -> String {
+    stdout
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(key))
+        .unwrap_or_else(|| panic!("no {key} in {stdout}"))
+        .split_whitespace()
+        .skip(1)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// With a server set, a store that is not a path is a store in the account,
+/// shown as it is given; no store is the account's default; and a path is
+/// still a path (ST-11).
+#[test]
+fn config_show_gives_a_store_in_the_account_with_a_server_set() {
+    let mut env = Env::new();
+    env.set("CASES_SERVER", "https://cases.example");
+    let store = |env: &Env| row(&env.run(["config", "show"]).stdout, "store");
+    env.config("store = \" work \"\n");
+    assert_eq!(store(&env), "work config");
+    env.config("");
+    assert_eq!(store(&env), "the account's default default");
+    env.set("CASES_STORE", "~/mine.db");
+    let path = env.path("home").join("mine.db");
+    assert_eq!(store(&env), format!("{} env", path.display()));
+}
+
+/// With no config file named and neither `$XDG_CONFIG_HOME` nor `$HOME`
+/// set, there is no file to show, print or write, and each says why.
+#[test]
+fn config_with_nowhere_for_the_file_says_so() {
+    let mut env = Env::new();
+    env.unset("XDG_CONFIG_HOME");
+    env.unset("HOME");
+    for command in ["path", "show", "init"] {
+        let out = env.run(["config", command]);
+        assert_eq!(out.code, 1, "{command}: {out:?}");
+        assert_eq!(out.stdout, "", "{command}: {out:?}");
+        assert!(
+            out.stderr
+                .contains("neither $XDG_CONFIG_HOME nor $HOME is set"),
+            "{command}: {out:?}"
+        );
+    }
+}
+
+/// A directory at the file's path cannot be read: show names it and gives
+/// the error, with no text of the file.
+#[test]
+fn config_show_of_a_directory_gives_the_error_alone() {
+    let env = Env::new();
+    let path = env.path("config").join("cases").join("config.toml");
+    std::fs::create_dir_all(&path).unwrap();
+    let out = env.run(["config", "show"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert_eq!(out.stdout, format!("config: {} (exists)\n", path.display()));
+    assert!(out.stderr.contains(&path.display().to_string()), "{out:?}");
+}
+
+/// init names the directory it cannot make, and the file it cannot write.
+#[test]
+fn config_init_names_what_it_cannot_write() {
+    let env = Env::new();
+    let blocker = env.path("blocker");
+    write_file(&blocker, "");
+    let path = blocker.join("config.toml");
+    let out = env.run(["--config", path.to_str().unwrap(), "config", "init"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(
+        out.stderr.contains(&format!("{}: ", blocker.display())),
+        "{out:?}"
+    );
+
+    let dir = env.path("config").join("cases").join("config.toml");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = env.run(["config", "init", "--force"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(
+        out.stderr.contains(&format!("{}: ", dir.display())),
+        "{out:?}"
+    );
+    assert!(dir.is_dir());
+}
