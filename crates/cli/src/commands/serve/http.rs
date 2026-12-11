@@ -110,14 +110,19 @@ pub(crate) async fn serve(
 /// descriptors, is given a second before the next try, as `axum::serve`
 /// does.
 async fn pause_after(error: &io::Error) {
-    if !matches!(
-        error.kind(),
+    if let Some(pause) = pause_for(error.kind()) {
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// How long to wait after an accept that failed with `kind`, if at all.
+fn pause_for(kind: io::ErrorKind) -> Option<Duration> {
+    match kind {
         io::ErrorKind::ConnectionAborted
-            | io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::Interrupted
-    ) {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        | io::ErrorKind::ConnectionRefused
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::Interrupted => None,
+        _ => Some(Duration::from_secs(1)),
     }
 }
 
@@ -293,39 +298,34 @@ mod tests {
         started.elapsed()
     }
 
-    /// A connection the peer gave up on before it was accepted is no reason
-    /// to wait.
+    /// A failed accept the peer gave up on does not wait; any other, such
+    /// as running out of file descriptors, waits a second (the kinds are in
+    /// `the_pause_after_each_failed_accept`).
     #[tokio::test(start_paused = true)]
-    async fn an_accept_the_peer_gave_up_on_does_not_wait() {
-        for kind in [
-            io::ErrorKind::ConnectionAborted,
-            io::ErrorKind::ConnectionRefused,
-            io::ErrorKind::ConnectionReset,
-            io::ErrorKind::Interrupted,
-        ] {
-            assert_eq!(paused_for(kind.into()).await, Duration::ZERO, "{kind:?}");
-        }
-    }
-
-    /// Any other failed accept, such as running out of file descriptors,
-    /// waits a second before the next try.
-    #[tokio::test(start_paused = true)]
-    async fn any_other_failed_accept_waits_a_second() {
+    async fn a_failed_accept_waits_only_when_it_should() {
+        let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+        assert_eq!(paused_for(reset).await, Duration::ZERO);
         // EMFILE, "too many open files", on Linux and macOS.
         let out_of_descriptors = io::Error::from_raw_os_error(24);
         assert_eq!(paused_for(out_of_descriptors).await, Duration::from_secs(1));
-        for kind in [
-            io::ErrorKind::Other,
-            io::ErrorKind::TimedOut,
-            io::ErrorKind::WouldBlock,
-            io::ErrorKind::PermissionDenied,
-            io::ErrorKind::OutOfMemory,
+    }
+
+    #[test]
+    fn the_pause_after_each_failed_accept() {
+        let second = Some(Duration::from_secs(1));
+        for (kind, pause) in [
+            (io::ErrorKind::ConnectionAborted, None),
+            (io::ErrorKind::ConnectionRefused, None),
+            (io::ErrorKind::ConnectionReset, None),
+            (io::ErrorKind::Interrupted, None),
+            (io::Error::from_raw_os_error(24).kind(), second),
+            (io::ErrorKind::Other, second),
+            (io::ErrorKind::TimedOut, second),
+            (io::ErrorKind::WouldBlock, second),
+            (io::ErrorKind::PermissionDenied, second),
+            (io::ErrorKind::OutOfMemory, second),
         ] {
-            assert_eq!(
-                paused_for(kind.into()).await,
-                Duration::from_secs(1),
-                "{kind:?}"
-            );
+            assert_eq!(pause_for(kind), pause, "{kind:?}");
         }
     }
 }
