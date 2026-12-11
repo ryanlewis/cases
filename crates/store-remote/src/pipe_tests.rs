@@ -846,8 +846,9 @@ fn a_hold_with_no_lease_that_has_lapsed_stays_lapsed() {
 /// A far side that answers its first request with a lease of `$LEASE` ms,
 /// 300 when it is not set, after `$DELAY` seconds when that is set, and
 /// then, as `$THEN` says: `serve` answers each request so, `silent` reads
-/// and never answers, `refuse` answers each with 409 `lapsed`, and `exit`
-/// ends the connection.
+/// and never answers, `refuse` answers each with 409 `lapsed`, `exit`
+/// ends the connection, and `eof` never answers but logs `eof` once its
+/// stdin ends.
 const LEASING: &str = r#"echo start >> "$LOG"
 cr=$(printf '\r')
 lease="{\"lease_ms\":${LEASE:-300}}"
@@ -863,6 +864,7 @@ while IFS= read -r line || [ -n "$line" ]; do
                     silent) exec cat > /dev/null;;
                     refuse) printf 'HTTP/1.1 409 Conflict\r\nContent-Length: %s\r\n\r\n%s' "${#lapsed}" "$lapsed"; continue;;
                     exit) exit 0;;
+                    eof) cat > /dev/null; echo eof >> "$LOG"; exit 0;;
                 esac
             elif [ -n "$DELAY" ]; then
                 sleep "$DELAY"
@@ -1148,4 +1150,68 @@ fn a_hold_with_no_answer_says_why() {
         "{:?}",
         start.elapsed()
     );
+}
+
+/// A write whose answer does not come in time is given up on: its local
+/// child is killed at once, so it cannot go on to store it, as it could in
+/// the grace a child that closes on its own is given. The child here
+/// stores the write, by its log, only once its stdin closes, which a child
+/// killed at once never sees.
+#[test]
+fn a_write_whose_answer_timed_out_is_not_stored_later() {
+    let mut limits = quick();
+    limits.request = Duration::from_millis(50);
+    let (dir, store) = over(
+        "read -r line && echo \"$line\" >> \"$LOG\" && cat >/dev/null && echo stored >> \"$LOG\"",
+        &[],
+        limits,
+    );
+    let written = store.create(&open(), &Writer::new(None));
+    assert!(
+        matches!(written, Err(StoreError::Store(Error::Transport { .. }))),
+        "{written:?}"
+    );
+    // The request reached it, and a child given its grace would have
+    // stored it by now, by far.
+    assert!(
+        logged(
+            dir.path(),
+            &format!("POST /v1/stores/{DIAL_STORE}/store/cases HTTP/1.1")
+        ),
+        "{:?}",
+        log(dir.path())
+    );
+    thread::sleep(Duration::from_secs(1));
+    assert!(!log(dir.path()).contains(&"stored".to_owned()));
+}
+
+/// A hold's release whose answer does not come in time is not given up
+/// on: its child sees its stdin close and has its grace, so a far side
+/// that finishes within that grace still lets go, rather than keep the
+/// hold until the lease runs out.
+#[test]
+fn a_release_whose_answer_is_late_keeps_its_child_s_grace() {
+    // The child has the grace, 200 ms, to log that its stdin closed: a
+    // busy machine gets three goes at it.
+    let kept = (0..3).any(|_| {
+        let (dir, store) = over(LEASING, &[("LEASE", "3000"), ("THEN", "eof")], quick());
+        let hold = store.hold(&[("worker", "lead")]).unwrap();
+        hold.release();
+        let lines = log(dir.path());
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.ends_with("/store/lock/release HTTP/1.1")),
+            "{lines:?}"
+        );
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            if log(dir.path()).contains(&"eof".to_owned()) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    });
+    assert!(kept);
 }
