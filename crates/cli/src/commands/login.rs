@@ -1355,10 +1355,19 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
+            /// Gives the directory its mode back however the test ends, so
+            /// that it can be removed.
+            struct Reopen<'a>(&'a Path);
+            impl Drop for Reopen<'_> {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o700));
+                }
+            }
             let dir = tempfile::tempdir().unwrap();
             let shut = dir.path().join("shut");
             fs::create_dir(&shut).unwrap();
             fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+            let _reopen = Reopen(&shut);
             let path = shut.join("agent.token");
             // Root reads it anyway: there is then no error to see.
             if fs::symlink_metadata(&path)
@@ -1370,9 +1379,9 @@ mod tests {
                     "{error}"
                 );
             } else {
+                // Checked by hand then: see STORIES.md, AC-03.
                 eprintln!("skipped: this user can read a directory of mode 000");
             }
-            fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
         }
     }
 

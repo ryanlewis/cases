@@ -636,23 +636,31 @@ fn an_exchange_the_server_refuses_says_why() {
 }
 
 /// Over ssh, with no display to open a browser on, the sign-in says to use
-/// --device.
+/// --device; with a display (off macOS, where there is always one), or not
+/// over ssh, it does not.
 #[test]
 fn over_ssh_with_no_display_the_sign_in_points_at_device() {
-    let mut home = Home::new();
-    home.env.set("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22");
-    home.env.unset("DISPLAY");
-    let running = home.start(&["login", "--no-browser"]);
-    let url = running.url();
-    let page = browse(&home.fake.approve(&url).unwrap());
-    let out = running.finish();
-    assert_eq!(out.code, 0, "{out:?}");
-    assert!(page.contains("Signed in as ryan."), "{page}");
-    assert!(
+    const HINT: &str = "No browser on this machine? Run cases login --device instead.\n";
+    // The command's environment starts empty, so DISPLAY is set only here.
+    let stderr = |vars: &[(&str, &str)]| {
+        let mut home = Home::new();
+        for (name, value) in vars {
+            home.env.set(name, value);
+        }
+        let running = home.start(&["login", "--no-browser"]);
+        let url = running.url();
+        let page = browse(&home.fake.approve(&url).unwrap());
+        let out = running.finish();
+        assert_eq!(out.code, 0, "{out:?}");
+        assert!(page.contains("Signed in as ryan."), "{page}");
         out.stderr
-            .contains("No browser on this machine? Run cases login --device instead.\n"),
-        "{out:?}"
-    );
+    };
+    let ssh = ("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22");
+    assert!(stderr(&[ssh]).contains(HINT));
+    assert!(!stderr(&[]).contains(HINT));
+    if !cfg!(target_os = "macos") {
+        assert!(!stderr(&[ssh, ("DISPLAY", ":0")]).contains(HINT));
+    }
 }
 
 #[test]
