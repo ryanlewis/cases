@@ -242,26 +242,7 @@ impl Db {
     /// The waits listening now, by worker and then by id, and the doing
     /// lines of their workers.
     fn listening(&self) -> Result<(Vec<Wait>, BTreeMap<String, Doing>), Error> {
-        let (waits, doing, old) = self.read(|tx, _| {
-            let (mut waits, mut doing, mut old) = (Vec::new(), Vec::new(), Vec::new());
-            if has_listeners(tx)? {
-                let mut statement = tx.prepare(&format!("SELECT {COLUMNS} FROM waits"))?;
-                waits = statement
-                    .query_map([], read_wait)?
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut statement = tx.prepare("SELECT worker, doing, doing_at FROM doing")?;
-                doing = statement
-                    .query_map([], read_doing)?
-                    .collect::<Result<Vec<_>, _>>()?;
-            }
-            if has_table(tx, "listeners")? {
-                let mut statement = tx.prepare(&format!("SELECT {OLD_COLUMNS} FROM listeners"))?;
-                old = statement
-                    .query_map([], read_old)?
-                    .collect::<Result<Vec<_>, _>>()?;
-            }
-            Ok((waits, doing, old))
-        })?;
+        let (waits, doing, old) = self.read(|tx, _| listening_rows(tx))?;
         let now = self.now()?;
         let mut waits: Vec<Wait> = waits
             .into_iter()
@@ -298,6 +279,45 @@ impl Db {
         })
     }
 }
+
+/// The rows of listening: the waits, the doing lines, and an older
+/// cases's rows, each `None` where it does not read. A table the store does
+/// not have has none.
+fn listening_rows(tx: &Transaction<'_>) -> Result<ListeningRows, Error> {
+    let (mut waits, mut doing, mut old) = (Vec::new(), Vec::new(), Vec::new());
+    if has_listeners(tx)? {
+        waits = all(tx, &format!("SELECT {COLUMNS} FROM waits"), read_wait)?;
+        doing = all(tx, "SELECT worker, doing, doing_at FROM doing", read_doing)?;
+    }
+    if has_table(tx, "listeners")? {
+        old = all(
+            tx,
+            &format!("SELECT {OLD_COLUMNS} FROM listeners"),
+            read_old,
+        )?;
+    }
+    Ok((waits, doing, old))
+}
+
+/// Every row `sql` selects, each as `read` reads it.
+fn all<T>(
+    tx: &Transaction<'_>,
+    sql: &str,
+    read: fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, Error> {
+    let mut statement = tx.prepare(sql)?;
+    let rows = statement
+        .query_map([], read)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// What [`listening_rows`] gives.
+type ListeningRows = (
+    Vec<Option<Wait>>,
+    Vec<Option<(String, Doing)>>,
+    Vec<Option<(OldWait, Doing)>>,
+);
 
 /// The doing line and its time after `line` is set on the line `was`: the
 /// same line as before keeps its time, and a new one takes `now`.
@@ -435,6 +455,13 @@ fn doing_of(tx: &Transaction<'_>, worker: &str) -> Result<Doing, Error> {
 /// any that do not read. They are deleted by rowid, since the worker of a
 /// row that does not read may not read either.
 fn drop_lapsed(tx: &Transaction<'_>, now: Time) -> Result<(), Error> {
+    let workers = drop_lapsed_waits(tx, now)?;
+    drop_lapsed_doing(tx, &workers)
+}
+
+/// Deletes the waits that no longer count as listening at `now`, and any
+/// that do not read. Gives the workers of the waits left.
+fn drop_lapsed_waits(tx: &Transaction<'_>, now: Time) -> Result<BTreeSet<String>, Error> {
     // The rowid comes after the columns read_wait reads, at 6.
     let mut statement = tx.prepare(&format!("SELECT {COLUMNS}, rowid FROM waits"))?;
     let rows: Vec<(Option<Wait>, i64)> = statement
@@ -451,6 +478,12 @@ fn drop_lapsed(tx: &Transaction<'_>, now: Time) -> Result<(), Error> {
             }
         }
     }
+    Ok(workers)
+}
+
+/// Deletes the doing lines of workers not in `workers`, and any that do not
+/// read.
+fn drop_lapsed_doing(tx: &Transaction<'_>, workers: &BTreeSet<String>) -> Result<(), Error> {
     let mut statement = tx.prepare("SELECT worker, doing, doing_at, rowid FROM doing")?;
     let rows: Vec<(Option<String>, i64)> = statement
         .query_map([], |row| {
