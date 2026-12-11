@@ -55,4 +55,11 @@ exclude_re = [
     # Equivalent: a report has a pid only when its inbox runs, as both are
     # set together from the instance file.
     'replace match guard report.running with true in write_text',
+    # Equivalent: the wait options are distinct bits, so `^` gives what `|`
+    # does.
+    'replace \| with \^ in Pipe::status',
+    # Built only on systems other than Linux and macOS, where the tests do
+    # not run. Matched by its line, as the Linux and macOS `status` has the
+    # same name and its tests kill its mutants; move this if the line does.
+    'pipe\.rs:446:9: replace Pipe::status',
 ]
