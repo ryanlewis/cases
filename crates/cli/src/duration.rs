@@ -11,42 +11,60 @@ use std::time::Duration;
 ///
 /// The reason, for clap to report, when `text` is not a duration.
 pub(crate) fn parse(text: &str) -> Result<Duration, String> {
-    let invalid = || format!("{text:?} is not a duration, such as 30m, 72h, 1h30m or 7d");
     if text == "0" {
         return Ok(Duration::ZERO);
     }
-    let mut rest = text.strip_prefix('+').unwrap_or(text);
-    if rest.is_empty() {
-        return Err(invalid());
+    nanos(text.strip_prefix('+').unwrap_or(text))
+        .and_then(from_nanos)
+        .ok_or_else(|| format!("{text:?} is not a duration, such as 30m, 72h, 1h30m or 7d"))
+}
+
+/// The nanoseconds of `text`, one or more numbers each with a unit, or
+/// `None` when it is not that, or the sum is too large.
+fn nanos(mut text: &str) -> Option<u128> {
+    if text.is_empty() {
+        return None;
     }
     let mut nanos: u128 = 0;
-    while !rest.is_empty() {
-        let number_len = rest
-            .find(|c: char| !c.is_ascii_digit() && c != '.')
-            .ok_or_else(invalid)?;
-        let (number, after) = rest.split_at(number_len);
-        let unit_len = after
-            .find(|c: char| c.is_ascii_digit() || c == '.')
-            .unwrap_or(after.len());
-        let (unit, after) = after.split_at(unit_len);
-        let scale: u128 = match unit {
-            "ns" => 1,
-            "us" | "µs" | "μs" => 1_000,
-            "ms" => 1_000_000,
-            "s" => 1_000_000_000,
-            "m" => 60 * 1_000_000_000,
-            "h" => 3_600 * 1_000_000_000,
-            "d" => 86_400 * 1_000_000_000,
-            _ => return Err(invalid()),
-        };
-        nanos = nanos
-            .checked_add(scaled(number, scale).ok_or_else(invalid)?)
-            .ok_or_else(invalid)?;
-        rest = after;
+    while !text.is_empty() {
+        let (number, unit, rest) = term(text)?;
+        nanos = nanos.checked_add(scaled(number, unit_nanos(unit)?)?)?;
+        text = rest;
     }
-    let secs = u64::try_from(nanos / 1_000_000_000).map_err(|_| invalid())?;
-    let subsec = u32::try_from(nanos % 1_000_000_000).map_err(|_| invalid())?;
-    Ok(Duration::new(secs, subsec))
+    Some(nanos)
+}
+
+/// The first number of `text`, its unit, and what follows them; `None`
+/// when no unit follows the number.
+fn term(text: &str) -> Option<(&str, &str, &str)> {
+    let number_len = text.find(|c: char| !c.is_ascii_digit() && c != '.')?;
+    let (number, after) = text.split_at(number_len);
+    let unit_len = after
+        .find(|c: char| c.is_ascii_digit() || c == '.')
+        .unwrap_or(after.len());
+    let (unit, rest) = after.split_at(unit_len);
+    Some((number, unit, rest))
+}
+
+/// The nanoseconds in one `unit`.
+fn unit_nanos(unit: &str) -> Option<u128> {
+    Some(match unit {
+        "ns" => 1,
+        "us" | "µs" | "μs" => 1_000,
+        "ms" => 1_000_000,
+        "s" => 1_000_000_000,
+        "m" => 60 * 1_000_000_000,
+        "h" => 3_600 * 1_000_000_000,
+        "d" => 86_400 * 1_000_000_000,
+        _ => return None,
+    })
+}
+
+/// `nanos` as a duration, if it fits in one.
+fn from_nanos(nanos: u128) -> Option<Duration> {
+    let secs = u64::try_from(nanos / 1_000_000_000).ok()?;
+    let subsec = u32::try_from(nanos % 1_000_000_000).ok()?;
+    Some(Duration::new(secs, subsec))
 }
 
 /// `number`, digits with at most one `.` among them, times `scale`
@@ -115,11 +133,10 @@ mod tests {
             "+",
             "99999999999999999999999h",
         ] {
-            assert!(parse(text).is_err(), "{text}");
+            assert_eq!(
+                parse(text).unwrap_err(),
+                format!("{text:?} is not a duration, such as 30m, 72h, 1h30m or 7d"),
+            );
         }
-        assert_eq!(
-            parse("soon").unwrap_err(),
-            "\"soon\" is not a duration, such as 30m, 72h, 1h30m or 7d"
-        );
     }
 }
