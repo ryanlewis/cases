@@ -353,4 +353,60 @@ mod tests {
         // Nothing refused was removed.
         assert!(other.exists() && good.exists());
     }
+
+    /// A token file is taken up to `FILE_MAX` bytes, whitespace around the
+    /// token included, and refused past it.
+    #[test]
+    fn a_token_file_is_taken_up_to_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = "csu_000000000000000000000000000000000000";
+        let padded = |len: usize| format!("{token}{}", " ".repeat(len - token.len()));
+        let cap = usize::try_from(FILE_MAX).unwrap();
+        let full = dir.path().join("full.token");
+        fs::write(&full, padded(cap)).unwrap();
+        assert_eq!(token_file(&full).unwrap().1.expose(), token);
+        let over = dir.path().join("over.token");
+        fs::write(&over, padded(cap + 1)).unwrap();
+        let error = token_file(&over).unwrap_err().to_string();
+        assert!(
+            error.ends_with("does not hold a token: logout removes only a token file"),
+            "{error}"
+        );
+    }
+
+    /// A path that is none, one through a file, and a file that cannot be
+    /// opened are each refused as unreadable, not as a file that is not a
+    /// token's, and nothing is removed.
+    #[test]
+    fn a_path_that_cannot_be_read_is_refused() {
+        let error = token_file(Path::new("")).unwrap_err().to_string();
+        assert!(error.starts_with("--file  is not a path: "), "{error}");
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("agent.token");
+        fs::write(&file, "csu_000000000000000000000000000000000000\n").unwrap();
+        let through = file.join("inner.token");
+        let error = token_file(&through).unwrap_err().to_string();
+        assert!(
+            error.starts_with(&format!("{} cannot be read: ", through.display())),
+            "{error}"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+            // Root opens it anyway: there is then no error to see.
+            if fs::File::open(&file).is_err() {
+                let error = token_file(&file).unwrap_err().to_string();
+                assert!(
+                    error.starts_with(&format!("{} cannot be read: ", file.display())),
+                    "{error}"
+                );
+            } else {
+                eprintln!("skipped: this user can open a file of mode 000");
+            }
+            assert!(file.exists());
+        }
+    }
 }
