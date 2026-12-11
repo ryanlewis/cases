@@ -103,4 +103,10 @@ Ctrl-C, SIGTERM and SIGHUP let the locks go before the wait ends. The wait names
 warning: <id>: picked up, but not printed: a signal ended the wait
 ```
 
+A case whose pickup got no answer may or may not be picked up until the wait takes it, or finds it is not its own. It is named the way the wait's own end names it:
+
+```
+warning: <id>: may be picked up, but not printed: a signal ended the wait
+```
+
 On Linux, a signal the wait was started with ignored, as `nohup` ignores SIGHUP, stays ignored. Elsewhere SIGHUP is not caught at all, so `nohup` works, but a closed terminal leaves the locks until their lease runs out. An ignored SIGINT or SIGTERM is caught there as any other.

@@ -543,8 +543,8 @@ fn holder(dir: &std::path::Path, prefix: &str) -> Option<String> {
 }
 
 /// The lock file in `dir` whose name starts with `prefix`, and the line its
-/// holder's take wrote in it, once all of it is there: a take writes it in
-/// parts. As `tests/forward.rs` has it.
+/// holder's take wrote in it, once it is there: a take writes it just after
+/// it locks the file. As `tests/forward.rs` has it.
 fn taken(dir: &std::path::Path, prefix: &str) -> (std::path::PathBuf, String) {
     let lock = fs::read_dir(dir)
         .unwrap()
