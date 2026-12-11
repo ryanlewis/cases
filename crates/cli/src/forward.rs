@@ -334,7 +334,7 @@ impl Forwarded {
         let shared = Arc::new(Shared {
             hold,
             writing: Mutex::new(()),
-            owed: Mutex::new(Vec::new()),
+            owed: Mutex::new(Owed::default()),
         });
         #[cfg(unix)]
         {
@@ -383,10 +383,29 @@ struct Shared {
     /// by the signal's thread from before it lets them go, so that they are
     /// never let go with a write on its way.
     writing: Mutex<()>,
-    /// The cases the wait took, picked up, and has not printed yet: a
-    /// signal names them on stderr before it ends the wait, so that none is
-    /// taken and lost unsaid.
-    owed: Mutex<Vec<Key>>,
+    /// The cases the wait took, picked up, and has not printed yet, or may
+    /// have: a signal names them on stderr before it ends the wait, so that
+    /// none is taken and lost unsaid.
+    owed: Mutex<Owed>,
+}
+
+/// The cases a pickup wait owes a line (see [`FarLocks::owed`]).
+#[derive(Debug, Default)]
+pub(crate) struct Owed {
+    /// Those it picked up.
+    taken: Vec<Key>,
+    /// Those whose pickup got no answer, which may be picked up.
+    unsure: Vec<Key>,
+}
+
+impl Owed {
+    /// Owes no more for the case `key`: its line is out, it was named on
+    /// stderr as the wait ended, or a read or a take found that it was not
+    /// this wait's.
+    pub(crate) fn forget(&mut self, key: Key) {
+        self.taken.retain(|owed| *owed != key);
+        self.unsure.retain(|owed| *owed != key);
+    }
 }
 
 impl Drop for FarLocks {
@@ -411,12 +430,14 @@ impl FarLocks {
         })
     }
 
-    /// The cases taken and not printed yet (see [`Writing::owe`]), which a
-    /// signal names on stderr. One is taken out once its line is printed,
+    /// The cases taken and not printed yet (see [`Writing::owe`]), and
+    /// those whose pickup may have landed (see [`Writing::owe_unsure`]),
+    /// which a signal names on stderr, each as what it is. One is taken out
+    /// once its line is printed,
     /// so a signal while it is printed names it too: it may name one that
     /// was printed, but never misses one that was not, and never waits on a
     /// stdout that nobody reads.
-    pub(crate) fn owed(&self) -> MutexGuard<'_, Vec<Key>> {
+    pub(crate) fn owed(&self) -> MutexGuard<'_, Owed> {
         lock(&self.shared.owed)
     }
 
@@ -487,9 +508,16 @@ fn on_signal() -> std::io::Result<Slot> {
             if let Some(shared) = lock(&catching).as_ref() {
                 let _writing = lock(&shared.writing);
                 shared.hold.release();
-                for key in lock(&shared.owed).iter() {
+                let owed = lock(&shared.owed);
+                for key in &owed.taken {
                     crate::ctx::warn(format_args!(
                         "{key}: picked up, but not printed: a signal ended the wait"
+                    ));
+                }
+                // As the wait's own end names them (see `warn_unsettled`).
+                for key in &owed.unsure {
+                    crate::ctx::warn(format_args!(
+                        "{key}: may be picked up, but not printed: a signal ended the wait"
                     ));
                 }
             }
@@ -533,7 +561,7 @@ fn left_alone(signal: i32) -> bool {
 #[derive(Debug)]
 pub(crate) struct Writing<'a> {
     _writing: MutexGuard<'a, ()>,
-    owed: &'a Mutex<Vec<Key>>,
+    owed: &'a Mutex<Owed>,
 }
 
 impl Writing<'_> {
@@ -541,7 +569,24 @@ impl Writing<'_> {
     /// a line: a signal before it is printed names it (see
     /// [`FarLocks::owed`]).
     pub(crate) fn owe(&self, key: Key) {
-        lock(self.owed).push(key);
+        let mut owed = lock(self.owed);
+        owed.forget(key);
+        owed.taken.push(key);
+    }
+
+    /// Records that the write of a pickup of the case `key` got no answer,
+    /// so that the wait may have taken it: a signal before a read settles
+    /// it names it as one that may be picked up.
+    pub(crate) fn owe_unsure(&self, key: Key) {
+        let mut owed = lock(self.owed);
+        owed.forget(key);
+        owed.unsure.push(key);
+    }
+
+    /// Records that the wait owes nothing for the case `key`: a take of it
+    /// found it was not this wait's.
+    pub(crate) fn forget(&self, key: Key) {
+        lock(self.owed).forget(key);
     }
 }
 
