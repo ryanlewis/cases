@@ -100,14 +100,16 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
     report(ctx, written, "withdrawn")
 }
 
-/// The cases that match to withdraw, and how many of those left are with
-/// an agent. Prints each case that matches and is left.
+/// The cases that match to withdraw, and how many answered and picked-up
+/// ones are left with an agent. Prints each case that matches and is left:
+/// those, and the parked ones, which are not counted. Withdrawn and closed
+/// cases are passed over.
 fn to_sweep(args: &Args, ctx: &mut Ctx) -> Result<(Vec<(Key, Case)>, u64), Error> {
     let now = output::now()?;
     let mut sweep = Vec::new();
     let mut left_with_agent = 0u64;
     for (key, case) in ctx.cases()? {
-        if !matches(args, &case, now) {
+        if !in_scope(args, &case, now) {
             continue;
         }
         match case.state() {
@@ -126,7 +128,7 @@ fn to_sweep(args: &Args, ctx: &mut Ctx) -> Result<(Vec<(Key, Case)>, u64), Error
 }
 
 /// Whether `case` matches the filter and is older than `--older-than`.
-fn matches(args: &Args, case: &Case, now: Time) -> bool {
+fn in_scope(args: &Args, case: &Case, now: Time) -> bool {
     args.filter.matches(case) && older_than(case, args.older_than, now)
 }
 
