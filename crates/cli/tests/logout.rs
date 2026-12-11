@@ -399,6 +399,30 @@ fn status_exits_1_when_the_server_cannot_be_reached() {
 }
 
 #[test]
+fn a_kept_list_that_cannot_be_removed_fails_the_logout_after_the_revoke() {
+    let mut home = Home::new();
+    let token = home.mint(None);
+    home.keep_login(&token, Some(ACCOUNT));
+    assert_eq!(home.run(&["login", "status"]).code, 0);
+    let list = home.kept_list();
+    let dir = list.parent().unwrap();
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let out = home.run(&["logout"]);
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(out.code, 1, "{out:?}");
+    assert_eq!(
+        out.stderr,
+        format!(
+            "Error: the account's list of stores, {}, cannot be removed: Permission denied (os error 13)\n",
+            list.display()
+        )
+    );
+    assert!(home.revoked(&token));
+    assert!(!home.logged_in());
+    assert!(list.exists());
+}
+
+#[test]
 fn logout_revokes_the_login_then_forgets_it_and_the_list() {
     let mut home = Home::new();
     let url = home.fake.url();
