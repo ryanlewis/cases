@@ -48,37 +48,48 @@ impl Stats {
         let mut stats = Stats::default();
         for (_, case) in cases {
             let case = case.borrow();
-            match case.state() {
-                State::Open => {
-                    let at = match case.urgency() {
-                        Urgency::Blocking => 0,
-                        Urgency::Today => 1,
-                        _ => 2,
-                    };
-                    stats.open[at] += 1;
-                }
-                State::Parked => stats.parked += 1,
-                State::Sent => stats.sent += 1,
-                State::Answered => stats.answered += 1,
-                State::PickedUp => stats.picked_up += 1,
-                State::Closed => stats.closed += 1,
-                _ => {}
-            }
+            stats.count_state(case);
             stats.last_event = stats.last_event.max(case.updated_at());
-            for event in case.events() {
-                if event.at().is_none_or(|at| at < since) {
-                    continue;
-                }
-                match (event.author, event.event()) {
-                    (_, EventType::Close) => stats.closed_since += 1,
-                    (Author::Human, EventType::Answer) => stats.answers += 1,
-                    (Author::Human, EventType::Park) => stats.parks += 1,
-                    (Author::Human, EventType::Resume) => stats.resumes += 1,
-                    _ => {}
-                }
-            }
+            stats.count_events(case, since);
         }
         stats
+    }
+
+    /// Counts `case` by its state, and an open one by its urgency.
+    fn count_state(&mut self, case: &Case) {
+        match case.state() {
+            State::Open => {
+                let at = match case.urgency() {
+                    Urgency::Blocking => 0,
+                    Urgency::Today => 1,
+                    _ => 2,
+                };
+                self.open[at] += 1;
+            }
+            State::Parked => self.parked += 1,
+            State::Sent => self.sent += 1,
+            State::Answered => self.answered += 1,
+            State::PickedUp => self.picked_up += 1,
+            State::Closed => self.closed += 1,
+            _ => {}
+        }
+    }
+
+    /// Counts the closes of `case` since `since`, and the human's answers,
+    /// parks and resumes.
+    fn count_events(&mut self, case: &Case, since: Time) {
+        for event in case.events() {
+            if event.at().is_none_or(|at| at < since) {
+                continue;
+            }
+            match (event.author, event.event()) {
+                (_, EventType::Close) => self.closed_since += 1,
+                (Author::Human, EventType::Answer) => self.answers += 1,
+                (Author::Human, EventType::Park) => self.parks += 1,
+                (Author::Human, EventType::Resume) => self.resumes += 1,
+                _ => {}
+            }
+        }
     }
 }
 

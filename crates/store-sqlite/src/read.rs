@@ -198,36 +198,42 @@ pub(crate) fn changes(
     let from = since.and_then(At::parse).filter(|from| {
         from.store == now.store && !from.store.is_empty() && from.change <= now.change
     });
-    let Some(from) = from else {
-        return Ok(Changes::All {
+    if let Some(from) = from
+        && let Some((cases, removed)) = logged(tx, path, &from)?
+    {
+        return Ok(Changes::Since {
             version,
-            cases: load_cases(tx, path, None)?,
+            cases,
+            removed,
         });
-    };
-    let removed = query_keys(
-        tx,
-        path,
-        "SELECT key FROM removed WHERE change > ?1 ORDER BY change",
-        from.change,
-    )?;
-    let mut seen = BTreeSet::new();
-    let removed: Vec<Key> = removed
-        .into_iter()
-        .filter(|key| seen.insert(*key))
-        .collect();
-    let old = |key: &Key| i64::try_from(key.get()).is_ok_and(|k| k <= from.key);
-    let taken_out =
-        i64::try_from(removed.iter().filter(|key| old(key)).count()).unwrap_or(i64::MAX);
-    // The cases here now: those with keys given by `since`, and those with
-    // keys given after it, each of which has a row stored after it.
-    let (still_here, new): (i64, i64) = tx.query_row(
-        "SELECT coalesce(sum(key <= ?1), 0), coalesce(sum(key > ?1), 0) FROM cases",
-        [from.key],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
+    }
+    Ok(Changes::All {
+        version,
+        cases: load_cases(tx, path, None)?,
+    })
+}
+
+/// The cases changed since `from`, a version of this store it can read
+/// changes from, and those removed, from the rows stored and the removals
+/// logged since: `None` when the logs do not hold all that changed.
+fn logged(tx: &Transaction<'_>, path: &Path, from: &At) -> Result<Option<Logged>, Error> {
+    let (removed, seen) = removed_since(tx, path, from.change)?;
+    let taken_out = i64::try_from(
+        removed
+            .iter()
+            .filter(|key| given_by(**key, from.key))
+            .count(),
+    )
+    .unwrap_or(i64::MAX);
+    let (still_here, new) = here(tx, from.key)?;
     let cases = load_changed(tx, path, from.change)?;
-    let changed_new =
-        i64::try_from(cases.iter().filter(|(key, _)| !old(key)).count()).unwrap_or(i64::MAX);
+    let changed_new = i64::try_from(
+        cases
+            .iter()
+            .filter(|(key, _)| !given_by(*key, from.key))
+            .count(),
+    )
+    .unwrap_or(i64::MAX);
     // Every case `since` had is here or logged as removed, no other case
     // with a key it had is here, every case with a later key has a row
     // stored since, and none is both changed and removed: otherwise a case
@@ -236,18 +242,48 @@ pub(crate) fn changes(
         && still_here.saturating_add(taken_out) == from.count
         && new == changed_new
         && !cases.iter().any(|(key, _)| seen.contains(key));
-    if !whole {
-        return Ok(Changes::All {
-            version,
-            cases: load_cases(tx, path, None)?,
-        });
-    }
-    Ok(Changes::Since {
-        version,
-        cases,
-        removed,
-    })
+    Ok(whole.then_some((cases, removed)))
 }
+
+/// Whether `key` was given by the time the highest key was `last`.
+fn given_by(key: Key, last: i64) -> bool {
+    i64::try_from(key.get()).is_ok_and(|k| k <= last)
+}
+
+/// The keys logged as removed after `change`, each once, in the order
+/// first removed, and as a set.
+fn removed_since(
+    tx: &Transaction<'_>,
+    path: &Path,
+    change: i64,
+) -> Result<(Vec<Key>, BTreeSet<Key>), Error> {
+    let removed = query_keys(
+        tx,
+        path,
+        "SELECT key FROM removed WHERE change > ?1 ORDER BY change",
+        change,
+    )?;
+    let mut seen = BTreeSet::new();
+    let removed: Vec<Key> = removed
+        .into_iter()
+        .filter(|key| seen.insert(*key))
+        .collect();
+    Ok((removed, seen))
+}
+
+/// The cases here now: how many have keys up to `key`, given by the
+/// version read, and how many have keys given after it, each of which has
+/// a row stored after it.
+fn here(tx: &Transaction<'_>, key: i64) -> Result<(i64, i64), Error> {
+    Ok(tx.query_row(
+        "SELECT coalesce(sum(key <= ?1), 0), coalesce(sum(key > ?1), 0) FROM cases",
+        [key],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?)
+}
+
+/// What [`logged`] gives: the cases changed, and the keys removed.
+type Logged = (Vec<(Key, Vec<Row>)>, Vec<Key>);
 
 /// The keys a query with one argument gives, one to a row.
 fn query_keys(
