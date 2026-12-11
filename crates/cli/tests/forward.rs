@@ -1914,7 +1914,8 @@ impl Lines {
 }
 
 /// An eager pickup wait whose pickup got no answer, with its read back
-/// failed, owes the message: it may be picked up, so a signal names it.
+/// failed, owes the message: a signal names it as one that may be picked
+/// up, as the wait's own end does.
 #[test]
 fn a_pickup_wait_signalled_with_a_pickup_of_unknown_outcome_names_the_message() {
     let f = Forwarding::new();
@@ -1929,12 +1930,10 @@ fn a_pickup_wait_signalled_with_a_pickup_of_unknown_outcome_names_the_message() 
         "{waited:?}"
     );
     let stderr = lines.all();
-    // Pinned as it is: a signal names a pickup of unknown outcome as picked
-    // up, where the wait's own end says "may be picked up". The wording is
-    // to change; that the message is named is what this test is for.
+    // As the wait's own end names it: it may be picked up.
     assert!(
         stderr.contains(&format!(
-            "{sent}: picked up, but not printed: a signal ended the wait\n"
+            "{sent}: may be picked up, but not printed: a signal ended the wait\n"
         )),
         "{stderr}"
     );
