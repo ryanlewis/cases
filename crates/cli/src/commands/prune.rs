@@ -5,7 +5,8 @@ use std::io::Write as _;
 use std::thread;
 use std::time::Duration;
 
-use cases_core::{State, Store};
+use cases_core::{Case, State, Store};
+use cases_store_sqlite::Key;
 
 use crate::commands::list::older_than;
 use crate::commands::sweep::WRITE_PAUSE;
@@ -51,8 +52,31 @@ pub(crate) struct Args {
 /// Prune goes on with the rest, then names the cases it did not prune and
 /// exits 1.
 pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
-    let states = args
-        .states
+    let states = states(&args.states)?;
+    let age = age(args.age, ctx)?;
+
+    let now = output::now()?;
+    let (cases, unfolded) = ctx.cases_and_unfolded()?;
+    let prune: Vec<_> = cases
+        .into_iter()
+        .filter(|(_, case)| states.contains(&case.state()) && older_than(case, age, now))
+        .collect();
+
+    if !args.yes {
+        return preview(&prune, args.delete, ctx);
+    }
+    let mut failed = remove(&prune, args.delete, ctx)?;
+    // A case that does not fold may be one to prune; it is left, and named,
+    // and prune fails, as for a case it could not move (ST-13).
+    for (key, why) in unfolded {
+        failed.push(format!("{key}: cannot be loaded, and was left: {why}"));
+    }
+    not_pruned(&failed)
+}
+
+/// The states of `--state`: closed, withdrawn or both.
+fn states(named: &[String]) -> Result<Vec<State>, Error> {
+    named
         .iter()
         .map(|state| {
             let state = state.parse::<State>()?;
@@ -64,44 +88,52 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
                 )))
             }
         })
-        .collect::<Result<Vec<_>, Error>>()?;
-    let age = match (args.age, ctx.config.get("prune-age")) {
-        (Some(age), _) => age,
+        .collect()
+}
+
+/// The age of `--age`, then the config file's prune-age, then 30 days.
+fn age(flag: Option<Duration>, ctx: &Ctx) -> Result<Duration, Error> {
+    match (flag, ctx.config.get("prune-age")) {
+        (Some(age), _) => Ok(age),
         (None, Some(age)) => duration::parse(age)
-            .map_err(|error| Error::new(format!("the config file's prune-age: {error}")))?,
-        (None, None) => DEFAULT_AGE,
-    };
-
-    let now = output::now()?;
-    let (cases, unfolded) = ctx.cases_and_unfolded()?;
-    let prune: Vec<_> = cases
-        .into_iter()
-        .filter(|(_, case)| states.contains(&case.state()) && older_than(case, age, now))
-        .collect();
-
-    let verb = if args.delete { "deleted" } else { "archived" };
-    if !args.yes {
-        for (key, case) in &prune {
-            writeln!(ctx.out, "{key} {}, would be {verb}", case.state())?;
-        }
-        if !prune.is_empty() {
-            let done = if args.delete {
-                "deleted".to_owned()
-            } else {
-                format!("moved to the archive in {}", ctx.target)
-            };
-            eprintln!(
-                "{} would be {done}. Pass --yes to prune them.",
-                output::plural(prune.len() as u64, "case")
-            );
-        }
-        return Ok(());
+            .map_err(|error| Error::new(format!("the config file's prune-age: {error}"))),
+        (None, None) => Ok(DEFAULT_AGE),
     }
+}
 
+/// The word for what prune does to a case.
+fn verb(delete: bool) -> &'static str {
+    if delete { "deleted" } else { "archived" }
+}
+
+/// Without `--yes`: prints each case prune would prune, and how to.
+fn preview(prune: &[(Key, Case)], delete: bool, ctx: &mut Ctx) -> Result<(), Error> {
+    let verb = verb(delete);
+    for (key, case) in prune {
+        writeln!(ctx.out, "{key} {}, would be {verb}", case.state())?;
+    }
+    if !prune.is_empty() {
+        let done = if delete {
+            "deleted".to_owned()
+        } else {
+            format!("moved to the archive in {}", ctx.target)
+        };
+        eprintln!(
+            "{} would be {done}. Pass --yes to prune them.",
+            output::plural(prune.len() as u64, "case")
+        );
+    }
+    Ok(())
+}
+
+/// Archives, or deletes, each case at the revision read, a pause after
+/// each write. Gives the cases it could not, with why.
+fn remove(prune: &[(Key, Case)], delete: bool, ctx: &mut Ctx) -> Result<Vec<String>, Error> {
+    let verb = verb(delete);
     let mut failed = Vec::new();
-    for (key, case) in &prune {
+    for (key, case) in prune {
         let revision = Some(case.revision());
-        let removed = if args.delete {
+        let removed = if delete {
             ctx.store.delete(key, revision)
         } else {
             ctx.store.archive(key, revision)
@@ -112,11 +144,11 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
             Err(error) => failed.push(format!("{key}: {}", Error::from(error))),
         }
     }
-    // A case that does not fold may be one to prune; it is left, and named,
-    // and prune fails, as for a case it could not move (ST-13).
-    for (key, why) in unfolded {
-        failed.push(format!("{key}: cannot be loaded, and was left: {why}"));
-    }
+    Ok(failed)
+}
+
+/// Fails naming the cases in `failed`, if there are any.
+fn not_pruned(failed: &[String]) -> Result<(), Error> {
     if failed.is_empty() {
         return Ok(());
     }
