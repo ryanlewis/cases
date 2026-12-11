@@ -363,6 +363,24 @@ fn serve_runs_with_no_state_directory_to_find() {
     assert!(status.stderr.contains(want), "{status:?}");
 }
 
+/// A relative `$XDG_STATE_HOME` counts as unset, as the XDG Base Directory
+/// spec says, so with no `$HOME` either there is no state directory, and
+/// status says so rather than look under the directory it runs in.
+#[test]
+fn a_relative_xdg_state_home_is_no_state_directory() {
+    let mut env = Env::new();
+    env.set("XDG_STATE_HOME", "rel-state");
+    env.unset("HOME");
+    let status = env.cases(&["status"]);
+    assert_eq!(status.code, 1, "{status:?}");
+    assert!(
+        status.stderr.contains(
+            "cannot find the state directory: neither $XDG_STATE_HOME nor $HOME is set to an absolute path"
+        ),
+        "{status:?}"
+    );
+}
+
 #[test]
 fn the_config_file_gives_the_address_and_the_flag_wins() {
     let env = Env::new();
