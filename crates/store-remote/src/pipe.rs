@@ -416,16 +416,19 @@ impl Pipe {
     /// can outlast a child that exited on its own there. Only the status's
     /// [`code`](ExitStatus::code) is read.
     fn exited(&mut self, grace: Duration) -> Option<ExitStatus> {
-        let until = Instant::now() + grace;
-        loop {
-            match self.status() {
-                Some(status) => return Some(status),
-                None if !self.reaped && Instant::now() < until => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                None => return None,
+        const POLL: Duration = Duration::from_millis(10);
+        // A number of looks, not a deadline, so that the wait ends however
+        // its checks go.
+        for _ in 0..grace.as_millis().div_ceil(POLL.as_millis()) {
+            if let Some(status) = self.status() {
+                return Some(status);
             }
+            if self.reaped {
+                return None;
+            }
+            thread::sleep(POLL);
         }
+        self.status()
     }
 
     /// The child's status, if it has exited: read without reaping it on
@@ -437,7 +440,9 @@ impl Pipe {
         {
             use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
             use std::os::unix::process::ExitStatusExt;
-            let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            let options = WaitIdOptions::EXITED
+                .union(WaitIdOptions::NOHANG)
+                .union(WaitIdOptions::NOWAIT);
             let found = match waitid(WaitId::Pid(Pid::from_child(&self.child)), options) {
                 Ok(found) => found?,
                 Err(rustix::io::Errno::INTR) => return None,

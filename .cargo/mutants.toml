@@ -55,7 +55,4 @@ exclude_re = [
     # Equivalent: a report has a pid only when its inbox runs, as both are
     # set together from the instance file.
     'replace match guard report.running with true in write_text',
-    # Equivalent: the wait options are distinct bits, so `^` gives what `|`
-    # does.
-    'replace \| with \^ in Pipe::status',
 ]
