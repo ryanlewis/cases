@@ -252,6 +252,28 @@ fn a_scoped_token_lists_only_its_stores() {
     assert_eq!(r.kept()["stores"][0]["id"], team.as_str());
 }
 
+/// A token scoped to no stores says so, and lists none.
+#[test]
+fn a_token_scoped_to_no_stores_says_so() {
+    let r = Remote::new(&["me"]);
+    r.fake.fault(Fault::Body(
+        r#"{"account": {"id": "ac_fake", "handle": "ryan"},
+            "token": {"name": "ci", "stores": [], "expires": null},
+            "stores": []}"#
+            .to_owned(),
+    ));
+    assert_eq!(
+        r.ok(&["stores"]),
+        format!(
+            "account ryan (ac_fake) on {}\n\
+             token ci (no stores), does not expire\n\
+             \n\
+             The token opens no stores.\n",
+            r.fake.url()
+        )
+    );
+}
+
 #[test]
 fn stores_with_no_server_or_a_refused_token_exits_1() {
     // No server: the store is the local file, and says which.
