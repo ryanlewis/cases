@@ -1441,6 +1441,9 @@ struct Listening<'a> {
     labels: &'a [String],
     kinds: Vec<String>,
     by: &'a str,
+    /// Makes the id it records itself by: [`cases_store_sqlite::new_wait`],
+    /// or in a test one that fails.
+    new_wait: fn() -> Result<String, cases_store_sqlite::Error>,
     doing: Option<&'a str>,
     given: HashSet<&'a str>,
     due: Option<Instant>,
@@ -1490,6 +1493,7 @@ impl<'a> Listening<'a> {
                 .as_deref()
                 .filter(|by| !by.trim().is_empty())
                 .unwrap_or(worker),
+            new_wait: cases_store_sqlite::new_wait,
             doing: args.doing.as_deref(),
             given: HashSet::new(),
             due: None,
@@ -1512,7 +1516,7 @@ impl<'a> Listening<'a> {
         }
         let id = match &self.id {
             Some(id) => id.clone(),
-            None => match cases_store_sqlite::new_wait() {
+            None => match (self.new_wait)() {
                 Ok(id) => self.id.insert(id).clone(),
                 Err(error) => {
                     let message = format!("this wait is not recorded as listening: {error}");
@@ -2369,6 +2373,7 @@ mod tests {
             labels,
             kinds: vec!["message".into()],
             by: &workers[0],
+            new_wait: cases_store_sqlite::new_wait,
             doing,
             given: HashSet::new(),
             due: None,
@@ -2578,6 +2583,40 @@ mod tests {
         assert_eq!(doing_of(&db, "ada"), None);
         assert_eq!(doing_of(&db, "bo"), None);
         assert!(listening.due.unwrap() > Instant::now() + RETRY / 2);
+    }
+
+    /// A wait that cannot make the id it records itself by is not recorded,
+    /// says so once however many beats meet it, and tries again at the next
+    /// beat: a beat that makes it records the wait (ST-16).
+    #[test]
+    fn a_wait_that_cannot_make_its_id_says_so_once_and_tries_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(AtomicI64::new(100));
+        let db = clocked(&dir.path().join("cases.db"), &clock);
+        make(&db);
+        let workers = ["ada".to_owned()];
+        let mut listening = listening(&workers, &[], None);
+        listening.new_wait = || {
+            Err(cases_store_sqlite::Error::Io(std::io::Error::other(
+                "no randomness",
+            )))
+        };
+        let mut warned = HashSet::new();
+
+        listening.beat(&db, &mut warned);
+        listening.beat(&db, &mut warned);
+        assert_eq!(
+            warned.iter().collect::<Vec<_>>(),
+            ["this wait is not recorded as listening: no randomness"]
+        );
+        assert!(listening.id.is_none());
+        assert!(listening.due.is_none(), "{:?}", listening.due);
+        assert!(heard(&db).is_empty());
+
+        listening.new_wait = cases_store_sqlite::new_wait;
+        listening.beat(&db, &mut warned);
+        let id = listening.id.clone().expect("the beat made an id");
+        assert_eq!(heard(&db), [("ada".to_owned(), id, at(100))]);
     }
 
     /// A record that lapses takes the worker's doing line with it, as the
