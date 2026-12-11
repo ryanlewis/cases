@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use cases_core::{Amend, Author, Record};
+use cases_store_sqlite::{Key, Writer};
 
 use crate::commands::open::{recommend, rows, warn_options};
 use crate::commands::write::{self, WriteArgs};
@@ -100,13 +101,46 @@ pub(crate) struct Args {
 
 /// Amends the case.
 pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
-    let (key, author, writer) = if let Some(name) = args.as_.as_deref() {
+    let (key, author, writer) = who(args, ctx)?;
+    let amend = amend(args)?;
+    let case = write::append(
+        ctx,
+        key,
+        author,
+        &Record::Amend(amend),
+        &writer,
+        args.write.revision,
+    )
+    .map_err(|error| {
+        if author == Author::Agent {
+            write::hint_reopen(ctx, key, args.reopen, error)
+        } else {
+            error
+        }
+    })?;
+    // The options this amend adds are numbered after the case's others.
+    warn_options(&args.options, case.options().len() + 1 - args.options.len());
+    if !args.labels.is_empty() {
+        ctx::warn_unwoken(ctx, &case, false);
+    }
+    write::print(ctx, key, &case, args.write.json)
+}
+
+/// The case, who amends it and as whom: with `--as`, the human, and the
+/// case found by any id; without, its agent, and the case by its whole id.
+fn who(args: &Args, ctx: &Ctx) -> Result<(Key, Author, Writer), Error> {
+    if let Some(name) = args.as_.as_deref() {
         let key = ctx.find_case(&args.id)?;
-        (key, Author::Human, ctx.human(Some(name)))
+        Ok((key, Author::Human, ctx.human(Some(name))))
     } else {
         let key = ctx::exact(&args.id)?;
-        (key, Author::Agent, write::agent(ctx, key)?)
-    };
+        Ok((key, Author::Agent, write::agent(ctx, key)?))
+    }
+}
+
+/// The amend the flags ask for. A blank title, and an empty body or
+/// context, are refused.
+fn amend(args: &Args) -> Result<Amend, Error> {
     let mut amend = Amend::default();
     if let Some(title) = &args.title {
         if title.trim().is_empty() {
@@ -131,37 +165,22 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
     amend.options.clone_from(&args.options);
     amend.recommend = args.recommend.unwrap_or_default();
     amend.rows = rows(&args.rows)?;
-    amend.landed = if args.landed {
-        Some(true)
-    } else if args.not_landed {
-        Some(false)
-    } else {
-        None
-    };
+    amend.landed = landed(args);
     amend.left_out.clone_from(&args.left_out);
     amend.links.clone_from(&args.links);
     amend.drop_links.clone_from(&args.drop_links);
     amend.labels.clone_from(&args.labels);
     amend.reopen = args.reopen;
-    let case = write::append(
-        ctx,
-        key,
-        author,
-        &Record::Amend(amend),
-        &writer,
-        args.write.revision,
-    )
-    .map_err(|error| {
-        if author == Author::Agent {
-            write::hint_reopen(ctx, key, args.reopen, error)
-        } else {
-            error
-        }
-    })?;
-    // The options this amend adds are numbered after the case's others.
-    warn_options(&args.options, case.options().len() + 1 - args.options.len());
-    if !args.labels.is_empty() {
-        ctx::warn_unwoken(ctx, &case, false);
+    Ok(amend)
+}
+
+/// `--landed` or `--not-landed`, if either.
+fn landed(args: &Args) -> Option<bool> {
+    if args.landed {
+        Some(true)
+    } else if args.not_landed {
+        Some(false)
+    } else {
+        None
     }
-    write::print(ctx, key, &case, args.write.json)
 }
