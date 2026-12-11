@@ -562,8 +562,9 @@ fn answer_in(got: &[u8], limit: u64) -> Result<Option<(u16, Vec<u8>)>, ureq::Err
 }
 
 /// Sends what the child's `stdout` gives, chunk by chunk, until it ends or
-/// nobody takes it. A read that fails ends the connection, as its end
-/// does: the request is sent again, if it may be.
+/// nobody takes it. A read that fails, other than by being interrupted,
+/// ends the connection, as its end does: the request is sent again, if it
+/// may be.
 fn read_stdout(stdout: &mut impl Read, send: &Sender<io::Result<Vec<u8>>>) {
     let mut buf = vec![0; 16 * 1024];
     loop {
@@ -574,6 +575,7 @@ fn read_stdout(stdout: &mut impl Read, send: &Sender<io::Result<Vec<u8>>>) {
                     return;
                 }
             }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => {
                 let _ = send.send(Err(error));
                 return;
