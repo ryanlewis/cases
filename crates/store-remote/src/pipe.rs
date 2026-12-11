@@ -926,6 +926,28 @@ mod tests {
         assert_eq!(got, [Ok(b"HTTP".to_vec()), Err(io::ErrorKind::Other)]);
     }
 
+    /// An interrupted read is read again, as `Read` says to: a signal to
+    /// the process does not end a healthy connection.
+    #[test]
+    fn a_stdout_read_that_is_interrupted_is_read_again() {
+        let mut stdout = Script(
+            [
+                Ok(&b"HTTP"[..]),
+                failed(io::ErrorKind::Interrupted),
+                Ok(&b"/1.1"[..]),
+            ]
+            .into(),
+        );
+        let (send, got) = mpsc::channel();
+        read_stdout(&mut stdout, &send);
+        drop(send);
+        let got: Vec<_> = got
+            .iter()
+            .map(|chunk| chunk.map_err(|e| e.kind()))
+            .collect();
+        assert_eq!(got, [Ok(b"HTTP".to_vec()), Ok(b"/1.1".to_vec())]);
+    }
+
     #[test]
     fn stdout_nobody_takes_is_not_read_on() {
         let mut stdout = Script([Ok(&b"HTTP"[..]), Ok(&b"more"[..])].into());
