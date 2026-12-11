@@ -1489,13 +1489,8 @@ impl Drop for Listening<'_> {
         // or at the signal, as owed still. The signal lets go of the locks
         // before it takes this.
         let mut owed = self.far.map(FarLocks::owed);
-        let unknown = self.unknown.borrow();
-        let retrying = self.retrying.borrow();
-        // A retake whose outcome is unknown too is in both: named once.
-        let left = retrying
-            .iter()
-            .filter(|(key, _)| !unknown.contains_key(key));
-        for (key, (_, why)) in unknown.iter().chain(left) {
+        let (unknown, retrying) = (self.unknown.borrow(), self.retrying.borrow());
+        for (key, (_, why)) in unknown.iter().chain(retrying.iter()) {
             warn_unsettled(*key, why);
             if let Some(owed) = &mut owed {
                 owed.forget(*key);
@@ -1821,8 +1816,12 @@ impl<'a> Listening<'a> {
                         return Ok(Some(turn(now)));
                     }
                     // It may land yet, even when a read back says sent.
+                    // An earlier pickup that may land yet was written at
+                    // this revision too, or at one before it, which it can
+                    // land on no more: either lands as the read settles.
                     _ if error.outcome_unknown() => {
                         let unknown = (case.revision(), error.to_string());
+                        self.retrying.borrow_mut().remove(&key);
                         self.unknown.borrow_mut().insert(key, unknown);
                         return Err(error);
                     }

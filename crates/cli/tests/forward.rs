@@ -1925,10 +1925,16 @@ fn picked_up_by(f: &Forwarding, id: &str, by: &str) -> bool {
 /// and its stderr's lines, once it has found the outcome unknown: its read
 /// back failed, and so has the read after it, which it says on stderr.
 fn picking_up_unknown(f: &Forwarding) -> (std::process::Child, Kill, Lines) {
+    picking_up_tripped(f, "cut 0")
+}
+
+/// As [`picking_up_unknown`], with the pickup tripped by `trip`, such as
+/// `defer 0` for one that lands later.
+fn picking_up_tripped(f: &Forwarding, trip: &str) -> (std::process::Child, Kill, Lines) {
     // The connection that holds its locks is spared; the one its reads and
     // its pickup go over is tripped.
     fs::write(f.env.path("spare"), "1").unwrap();
-    fs::write(f.env.path("trip"), "cut 0").unwrap();
+    fs::write(f.env.path("trip"), trip).unwrap();
     let mut wait = spawn(
         f.env
             .command(EAGER_BY_LEAD)
@@ -1939,6 +1945,17 @@ fn picking_up_unknown(f: &Forwarding) -> (std::process::Child, Kill, Lines) {
     let mut lines = Lines::of(wait.stderr.take().unwrap());
     lines.wait_for("the wait goes on, trying again", Duration::from_secs(20));
     (wait, guard, lines)
+}
+
+/// Lets the pickup of the message `id` deferred by the trip `defer` go on,
+/// and waits until it has landed, as lead's.
+fn lands(f: &Forwarding, id: &str) {
+    fs::write(f.env.path("fail.go"), "").unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !picked_up_by(f, id, "lead") {
+        assert!(Instant::now() < until, "the pickup did not land");
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// A child's stderr, read on a thread of its own a line at a time, so that
@@ -2382,12 +2399,7 @@ fn a_steady_wait_whose_unknown_pickup_lands_while_it_collects_again_does_not_los
         "the pickup landed before the read: the test proves nothing"
     );
     // Then the pickup lands, as the wait's own.
-    fs::write(f.env.path("fail.go"), "").unwrap();
-    let until = Instant::now() + Duration::from_secs(20);
-    while !picked_up_by(&f, &sent, "lead") {
-        assert!(Instant::now() < until, "the pickup did not land");
-        thread::sleep(Duration::from_millis(100));
-    }
+    lands(&f, &sent);
     // A third message wakes the wait to read while it still collects: the
     // read finds the first picked up, by this wait.
     let third = message_to_lead(&f, "Third");
@@ -2417,28 +2429,21 @@ fn a_wait_that_ends_while_its_unknown_pickup_may_land_yet_names_it() {
     let f = Forwarding::new();
     let decision = f.open_decision();
     let sent = message_to_lead(&f, "Rebase");
-    fs::write(f.env.path("spare"), "1").unwrap();
-    fs::write(f.env.path("trip"), "defer 0").unwrap();
-    let mut wait = spawn(
-        f.env
-            .command(EAGER_BY_LEAD)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-    );
-    let guard = Kill(wait.id());
-    let mut lines = Lines::of(wait.stderr.take().unwrap());
-    lines.wait_for("the wait goes on, trying again", Duration::from_secs(20));
+    let (wait, guard, lines) = picking_up_tripped(&f, "defer 0");
     // The next read finds the message still sent, and the decision
     // answered; the take of the message again is refused.
     fs::write(f.env.path("trip"), "refuse 0").unwrap();
     f.far(&["answer", &decision, "--option", "1", "--as", "ryan"]);
     fs::remove_file(f.env.path("fail")).unwrap();
-    let mut stdout = String::new();
-    std::io::Read::read_to_string(&mut wait.stdout.take().unwrap(), &mut stdout).unwrap();
-    let status = wait.wait().unwrap();
+    let waited = wait.wait_with_output().unwrap();
     guard.reaped();
+    let stdout = String::from_utf8_lossy(&waited.stdout);
     let stderr = lines.all();
-    assert_eq!(status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+    assert_eq!(
+        waited.status.code(),
+        Some(0),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
     assert!(
         stdout.contains(&decision),
         "stdout: {stdout}\nstderr: {stderr}"
@@ -2456,12 +2461,7 @@ fn a_wait_that_ends_while_its_unknown_pickup_may_land_yet_names_it() {
         "stderr: {stderr}"
     );
     // As it may: the first pickup lands, as the wait's.
-    fs::write(f.env.path("fail.go"), "").unwrap();
-    let until = Instant::now() + Duration::from_secs(20);
-    while !picked_up_by(&f, &sent, "lead") {
-        assert!(Instant::now() < until, "the pickup did not land");
-        thread::sleep(Duration::from_millis(100));
-    }
+    lands(&f, &sent);
 }
 
 /// An eager pickup wait whose pickup got no answer and was not stored finds
