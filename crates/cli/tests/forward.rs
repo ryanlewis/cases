@@ -726,8 +726,15 @@ fn wait_through_drops(drops: usize) -> (Forwarding, Output) {
         waited.stdout.contains(r#""state":"pickedup""#),
         "{waited:?}"
     );
-    // Its locks were taken on the far side, over the spared connection.
-    assert!(held(&f.far.with_file_name("far.db-waits"), "worker-lead-"));
+    // Its locks were taken on the far side, over the spared connection:
+    // their file is there, emptied as they were let go.
+    let locks = fs::read_dir(f.far.with_file_name("far.db-waits")).unwrap();
+    assert!(locks.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with("worker-lead-")
+    }));
     (f, waited)
 }
 
