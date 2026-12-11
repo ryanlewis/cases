@@ -84,7 +84,7 @@ struct Entry {
 
 /// Whether the keychain is used: on macOS, unless `CASES_NO_KEYCHAIN` is
 /// set and not empty.
-fn keychain_on() -> bool {
+pub(crate) fn keychain_on() -> bool {
     cfg!(target_os = "macos") && env::var_os(NO_KEYCHAIN).is_none_or(|value| value.is_empty())
 }
 
