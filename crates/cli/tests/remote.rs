@@ -2243,8 +2243,9 @@ fn a_pickup_applied_after_a_read_back_that_said_sent() {
 }
 
 /// A pickup with no answer and a failed read back, whose next read says
-/// sent and which lands just before the second try, refused as stale, is
-/// still this wait's.
+/// sent and which lands just before the second try, refused as stale, may
+/// be this wait's, or another's by the same name: it is named, not
+/// printed.
 #[test]
 fn a_pickup_applied_after_the_next_read_said_sent() {
     let (r, sent, wait) = holding_messages("20s", &["One"]);
@@ -2254,7 +2255,9 @@ fn a_pickup_applied_after_the_next_read_said_sent() {
     }
     let out = Output::from(wait.wait_with_output().unwrap());
     assert_eq!(rows_of(&r, &sent[0]), Some(2), "{out:?}");
-    assert!(out.stdout.contains(&sent[0]), "lost: {out:?}");
+    assert!(!out.stdout.contains(&sent[0]), "{out:?}");
+    let named = format!("{}: may be picked up, but not printed:", sent[0]);
+    assert_eq!(out.stderr.matches(&named).count(), 1, "lost: {out:?}");
 }
 
 /// Of two messages, the first taken and the second of unknown outcome, the
