@@ -1489,6 +1489,20 @@ struct Listening<'a> {
     far: Option<&'a FarLocks>,
 }
 
+/// What came of a pickup of a message written at a revision, by the row
+/// stored at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Landed {
+    /// None yet: the message is still at that revision, and the pickup may
+    /// land yet.
+    Not,
+    /// A pickup by this wait's name: the pickup itself, or another wait's
+    /// by the same name, as no read can tell them apart.
+    ByName,
+    /// Any other row: it came first, and the pickup can land no more.
+    Other,
+}
+
 impl Drop for Listening<'_> {
     fn drop(&mut self) {
         self.say();
@@ -1677,13 +1691,8 @@ impl<'a> Listening<'a> {
     }
 
     /// What came of a pickup of the message `case` written at `revision`,
-    /// by the row stored at it: `None` while there is none, the message
-    /// still at that revision and the pickup able to land yet; else
-    /// whether that row is a pickup by this wait's name, which may be the
-    /// pickup itself, or another wait's by the same name, as no read can
-    /// tell them apart. Any other row came first, and the pickup can land
-    /// no more.
-    fn pickup_at(&self, revision: u64, case: &Case) -> Option<bool> {
+    /// by the row stored at it (see [`Landed`]).
+    fn pickup_at(&self, revision: u64, case: &Case) -> Landed {
         let mut seqs: Vec<u64> = case
             .events()
             .iter()
@@ -1691,12 +1700,19 @@ impl<'a> Listening<'a> {
             .chain(case.problems().iter().map(|problem| problem.seq))
             .collect();
         seqs.sort_unstable();
-        let seq = *seqs.get(usize::try_from(revision).ok()?)?;
+        let Some(&seq) = usize::try_from(revision).ok().and_then(|at| seqs.get(at)) else {
+            return Landed::Not;
+        };
         let event = case.events().iter().find(|event| event.seq == seq);
-        Some(event.is_some_and(|event| match &event.record {
+        let by_name = event.is_some_and(|event| match &event.record {
             Record::Pickup(pickup) => self.by_name(pickup, case),
             _ => false,
-        }))
+        });
+        if by_name {
+            Landed::ByName
+        } else {
+            Landed::Other
+        }
     }
 
     /// Whether `now`, a message this wait wrote a pickup for at `revision`,
@@ -1726,7 +1742,7 @@ impl<'a> Listening<'a> {
     /// found the message still sent after, as `case` is: as
     /// [`Listening::pickup_at`] says, or `None` when there is no such
     /// pickup.
-    fn kept(&self, key: Key, case: &Case) -> Option<Option<bool>> {
+    fn kept(&self, key: Key, case: &Case) -> Option<Landed> {
         let revision = self.retrying.borrow().get(&key)?.0;
         Some(self.pickup_at(revision, case))
     }
@@ -1737,7 +1753,7 @@ impl<'a> Listening<'a> {
     /// pickup by this wait's name followed is left to be named as one that
     /// may be picked up, whatever came after it.
     fn moved_on(&self, key: Key, case: &Case) -> bool {
-        self.kept(key, case) == Some(Some(false))
+        self.kept(key, case) == Some(Landed::Other)
     }
 
     /// Whether the outcome of this wait's pickup of the message `key` is
@@ -1762,7 +1778,7 @@ impl<'a> Listening<'a> {
                 // Still at the revision it was written at, it may land
                 // yet. Still sent past it, it can land no more, and the
                 // message is as any other.
-                if self.pickup_at(revision, case).is_none() {
+                if self.pickup_at(revision, case) == Landed::Not {
                     self.retrying.borrow_mut().insert(key, (revision, why));
                 } else if case.state() != State::Sent {
                     self.later.borrow_mut().push(unsettled(key, &why));
@@ -1866,7 +1882,7 @@ impl<'a> Listening<'a> {
                 match ctx.case(key) {
                     // Unless an earlier pickup of unknown outcome may be the
                     // one stored: it is left to be named.
-                    Ok(now) if self.kept(key, &now) == Some(Some(true)) => {
+                    Ok(now) if self.kept(key, &now) == Some(Landed::ByName) => {
                         return Ok(None);
                     }
                     Ok(now) if self.own_pickup(case.revision(), &now) => {
