@@ -2152,20 +2152,24 @@ fn a_steady_wait_collecting_a_message_its_unknown_pickup_left_sent_names_it_on_a
 }
 
 /// Waits until the process `pid` is stuck writing to a full pipe, as its
-/// stderr: on Linux, by what one of its threads waits in, read twice in a
-/// row; elsewhere, by a second's sleep.
+/// stderr: on Linux, by one of its threads in a write to stderr, read twice
+/// in a row; elsewhere, or where the kernel shows no thread's call, by a
+/// second's sleep.
 fn stuck_writing(pid: u32) {
     #[cfg(target_os = "linux")]
     {
-        let writing = || {
+        let tasks = || {
             fs::read_dir(format!("/proc/{pid}/task"))
                 .unwrap()
                 .flatten()
-                .any(|task| {
-                    fs::read_to_string(task.path().join("wchan"))
-                        .is_ok_and(|wchan| wchan.trim() == "pipe_write")
-                })
+                .map(|task| in_write(&task.path()))
+                .collect::<Vec<_>>()
         };
+        if tasks().iter().all(Option::is_none) {
+            thread::sleep(Duration::from_secs(1));
+            return;
+        }
+        let writing = || tasks().contains(&Some(true));
         let until = Instant::now() + Duration::from_secs(20);
         loop {
             if writing() {
@@ -2183,6 +2187,35 @@ fn stuck_writing(pid: u32) {
         let _ = pid;
         thread::sleep(Duration::from_secs(1));
     }
+}
+
+/// Whether the thread `task`, its directory under `/proc`, is in a write to
+/// stderr: by the system call it is in, `write` to fd 2, or what it waits
+/// in, `pipe_write` (`anon_pipe_write` on newer kernels). `None` when the
+/// kernel shows neither, as a `wchan` of 0 and an unreadable `syscall` are.
+#[cfg(target_os = "linux")]
+fn in_write(task: &std::path::Path) -> Option<bool> {
+    // The number of `write` on the architectures CI runs.
+    const WRITE: &str = if cfg!(target_arch = "aarch64") {
+        "64"
+    } else {
+        "1"
+    };
+    let wchan = fs::read_to_string(task.join("wchan"))
+        .ok()
+        .filter(|wchan| !matches!(wchan.trim(), "" | "0"));
+    let call = fs::read_to_string(task.join("syscall"))
+        .ok()
+        .filter(|call| call.split_whitespace().count() > 2);
+    if wchan.is_none() && call.is_none() {
+        return None;
+    }
+    let waits = wchan.is_some_and(|wchan| wchan.contains("pipe_write"));
+    let calls = call.is_some_and(|call| {
+        let mut words = call.split_whitespace();
+        words.next() == Some(WRITE) && words.next() == Some("0x2")
+    });
+    Some(waits || calls)
 }
 
 /// A pickup wait whose stderr is full, as a pipe nobody reads is, and which
