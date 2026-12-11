@@ -1001,7 +1001,7 @@ fn service_status_on_a_forwarded_store_is_about_the_installed_service() {
 }
 
 /// systemd's user directory is under `$XDG_CONFIG_HOME`, or `~/.config`
-/// when that is unset or empty.
+/// when that is unset, empty or relative.
 #[test]
 #[cfg(target_os = "linux")]
 fn the_unit_is_under_home_without_xdg_config_home() {
@@ -1010,7 +1010,7 @@ fn the_unit_is_under_home_without_xdg_config_home() {
         .env
         .path("home")
         .join(".config/systemd/user/cases-serve.service");
-    for xdg in [None, Some("")] {
+    for xdg in [None, Some(""), Some("rel")] {
         match xdg {
             None => service.env.unset("XDG_CONFIG_HOME"),
             Some(xdg) => service.env.set("XDG_CONFIG_HOME", xdg),
@@ -1045,7 +1045,7 @@ fn without_xdg_config_home_or_home_there_is_no_unit_directory() {
             assert!(
                 out.stderr.contains(
                     "cannot find the systemd user directory: neither $XDG_CONFIG_HOME nor $HOME \
-                     is set"
+                     is set to an absolute path"
                 ),
                 "{args:?}: {out:?}"
             );
