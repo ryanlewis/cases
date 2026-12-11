@@ -835,6 +835,12 @@ impl Asked<'_> {
                             owed.forget(*key);
                         }
                     }
+                    // One left to be named at the end, as a pickup by this
+                    // wait's name may have taken it, is not printed, nor is
+                    // a withdraw of it: the agent never saw it.
+                    if listening.is_retrying(*key) && case.state() != State::Sent {
+                        continue;
+                    }
                     if self.mood.linger().is_some()
                         && case.state() == State::Sent
                         && listening.is_for(case)
@@ -1690,18 +1696,16 @@ impl<'a> Listening<'a> {
 
     /// Whether an earlier pickup of the message `key` that a read found the
     /// message still sent after is settled as not this wait's, as `case`
-    /// is: the message has moved on from the revision the pickup was
-    /// written at, after which it can land no more, and not to a pickup by
-    /// this wait's name. That one may be this wait's, or another's by the
-    /// same name, which no read can tell apart: it is left to be named as
-    /// one that may be picked up.
+    /// is: the message has moved on past the revision the pickup was
+    /// written at, after which it can land no more, and is not picked up by
+    /// this wait's name. One that is may be this wait's, or another's by
+    /// the same name, which no read can tell apart: it is left to be named
+    /// as one that may be picked up, whatever came after the pickup.
     fn moved_on(&self, key: Key, case: &Case) -> bool {
         self.retrying
             .borrow()
             .get(&key)
-            .is_some_and(|&(revision, _)| {
-                case.revision() != revision && !self.own_pickup(revision, case)
-            })
+            .is_some_and(|&(revision, _)| case.revision() > revision && !self.took(case))
     }
 
     /// Whether the outcome of this wait's pickup of the message `key` is
@@ -1802,18 +1806,21 @@ impl<'a> Listening<'a> {
         match taken {
             Ok(after) => Ok(Some(turn(after))),
             Err(error) if matches!(error.status(), Status::Stale | Status::Transition) => {
-                // Refused because the earlier pickup, of unknown outcome,
-                // landed after a read found the message still sent.
-                if self.retrying.borrow_mut().remove(&key).is_some() {
+                // Refused, perhaps because the earlier pickup, of unknown
+                // outcome, landed after a read found the message still
+                // sent: a pickup by this wait's name is left to be named,
+                // as a read would leave it (see [`Listening::moved_on`]).
+                if self.is_retrying(key) {
                     match ctx.case(key) {
-                        Ok(now) if self.own_pickup(case.revision(), &now) => {
-                            return Ok(Some(turn(now)));
+                        Ok(now) if !self.moved_on(key, &now) => {}
+                        Ok(_) => {
+                            self.retrying.borrow_mut().remove(&key);
                         }
                         Err(_) => {
+                            self.retrying.borrow_mut().remove(&key);
                             let unknown = (case.revision(), error.to_string());
                             self.unknown.borrow_mut().insert(key, unknown);
                         }
-                        Ok(_) => {}
                     }
                 }
                 Ok(None)
@@ -2292,6 +2299,14 @@ mod tests {
         assert!(listening.recovered(key, &mine).is_none());
         assert!(listening.is_retrying(key));
         assert!(listening.later.borrow().is_empty());
+        // Then withdrawn: still by its name, and still left.
+        let mut withdrawn = mine.clone();
+        write(
+            &mut withdrawn,
+            Author::Human,
+            &Record::Withdraw(Withdraw::default()),
+        );
+        assert!(!listening.moved_on(key, &withdrawn));
         listening.retrying.borrow_mut().clear();
         // Still sent, and then taken by another: settled, not its own.
         unknown(1);

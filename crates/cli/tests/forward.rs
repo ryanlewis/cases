@@ -96,9 +96,9 @@ CASES_STORE="@FAR@" exec "@BIN@" "$@"
 /// - `lose N`: as `cut`, but with the event passed on and stored, and its
 ///   answer lost: a pickup's outcome is unknown, and it was stored;
 /// - `defer N`: as `cut`, but with the event stored over a connection of
-///   its own once the file `@FAIL@.go` is there: a pickup's outcome is
-///   unknown, and it lands when a test says, such as after a read has
-///   found the message still sent;
+///   its own once the file `@FAIL@.go` is there, if it is within a minute:
+///   a pickup's outcome is unknown, and it lands when a test says, such as
+///   after a read has found the message still sent;
 /// - `refuse N`: past the first N events, the next answered with a 500 of
 ///   the far side's and not passed on: a write refused, with its outcome
 ///   known;
@@ -132,7 +132,7 @@ sub cut {
     exit 255;
 }
 # The whole request that starts in $_[0], which may come in more than one
-# read.
+# read: its head, and as much body as its content-length says.
 sub whole {
     my ($request) = @_;
     until ($request =~ /\r\n\r\n/
@@ -145,7 +145,6 @@ sub whole {
 }
 my $tripped = 0;
 my $losing = 0;
-my $tail = "";
 my $select = IO::Select->new(\*STDIN, $answers);
 while ($select->count) {
     for my $ready ($select->can_read) {
@@ -166,14 +165,12 @@ while ($select->count) {
             close $to;
             next;
         }
-        # What came before, in case the request line is split between reads.
-        my $seen = $tail . $buffer;
-        $tail = substr($seen, -64);
-        if (!$tripped && index($seen, "/events HTTP/1.1") >= 0 && $skip-- <= 0) {
+        # Each request whole, so that a trip sees all of it, and replays it.
+        my $request = whole($buffer);
+        if (!$tripped && index($request, "/events HTTP/1.1") >= 0 && $skip-- <= 0) {
             $tripped = 1;
             cut() if $mode eq "cut";
             if ($mode eq "refuse") {
-                whole($buffer);
                 my $refused = "refused";
                 my $length = length($refused);
                 syswrite(STDOUT, "HTTP/1.1 500 Internal Server Error\r\n"
@@ -181,15 +178,16 @@ while ($select->count) {
                 next;
             }
             if ($mode eq "defer") {
-                my $request = whole($buffer);
                 # Sent on to a dial-stdio of its own, out of the near side's
-                # reach, once the file "$fail.go" is there; this connection
-                # is cut.
+                # reach, once the file "$fail.go" is there, or never when a
+                # minute passes first; this connection is cut.
                 my $later = fork() // die "fork: $!";
                 if ($later == 0) {
                     setpgrp(0, 0);
                     open(STDOUT, ">", "/dev/null") or die "stdout: $!";
-                    select(undef, undef, undef, 0.05) until -e "$fail.go";
+                    my $until = time + 60;
+                    select(undef, undef, undef, 0.05) until -e "$fail.go" || time > $until;
+                    exit 0 unless -e "$fail.go";
                     pipe(my $receiving, my $sending) or die "pipe: $!";
                     my $far = fork() // die "fork: $!";
                     if ($far == 0) {
@@ -215,7 +213,7 @@ while ($select->count) {
                 sleep $arg;
             }
         }
-        syswrite($to, $buffer) // die "dial-stdio: $!";
+        syswrite($to, $request) // die "dial-stdio: $!";
     }
 }
 waitpid($pid, 0);
@@ -2393,14 +2391,20 @@ fn a_steady_wait_whose_unknown_pickup_lands_while_it_collects_again_does_not_los
     // A second message starts the quiet time again: the read finds the
     // first still sent, and the wait collects both.
     let second = message_to_lead(&f, "Second");
+    let quiet = Instant::now() + Duration::from_secs(10);
     let runs = f.ssh_runs().len();
     read_again(&f, runs);
     assert!(
         !picked_up_by(&f, &sent, "lead"),
         "the pickup landed before the read: the test proves nothing"
     );
-    // Then the pickup lands, as the wait's own.
+    // Then the pickup lands, by the wait's name, before the quiet time ends
+    // and the wait takes the message again.
     lands(&f, &sent);
+    assert!(
+        Instant::now() < quiet,
+        "landed after the quiet time: the test proves nothing"
+    );
     // A third message wakes the wait to read while it still collects: the
     // read finds the first picked up, by this wait.
     let third = message_to_lead(&f, "Third");
@@ -2457,9 +2461,16 @@ fn a_wait_whose_unknown_pickup_another_session_overtook_does_not_name_it() {
     // A second message starts the quiet time again: the read finds the
     // first still sent, and the wait collects both.
     let second = message_to_lead(&f, "Second");
+    let quiet = Instant::now() + Duration::from_secs(10);
     let runs = f.ssh_runs().len();
     read_again(&f, runs);
+    // Another session takes it before the quiet time ends and the wait takes
+    // the message again.
     f.far(&["pickup", &sent, "--by", "other"]);
+    assert!(
+        Instant::now() < quiet,
+        "taken after the quiet time: the test proves nothing"
+    );
     let waited = wait.wait_with_output().unwrap();
     guard.reaped();
     let stdout = String::from_utf8_lossy(&waited.stdout);
