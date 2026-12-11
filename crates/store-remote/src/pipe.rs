@@ -898,6 +898,31 @@ mod tests {
         assert!(inside);
     }
 
+    /// A pipe whose answer did not come in time takes no other request, as
+    /// the late answer would be read as the next one's: whether its child
+    /// is given up or keeps its grace.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_whose_answer_timed_out_takes_no_other_request() {
+        let dial = Arc::new(Dial::new("sh", "exec:sh").args(["-c", "cat >/dev/null"]));
+        for give_up in [true, false] {
+            let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
+            let request = b"GET / HTTP/1.1\r\n\r\n";
+            let exchanged = pipe.exchange(request, Duration::from_millis(30), 10, give_up);
+            assert!(
+                matches!(exchanged, Err(ureq::Error::Timeout(_))),
+                "{give_up}: {exchanged:?}"
+            );
+            assert!(!pipe.is_open(), "{give_up}");
+            assert!(!Transport::is_open(&mut pipe), "{give_up}");
+            let again = pipe.exchange(request, Duration::from_secs(5), 10, give_up);
+            assert!(
+                matches!(again, Err(ureq::Error::Timeout(_))),
+                "{give_up}: {again:?}"
+            );
+        }
+    }
+
     /// The wait for a 100 Continue that ends is no answer given up on: the
     /// HTTP client sends the body all the same, so the pipe still takes it.
     #[cfg(unix)]
