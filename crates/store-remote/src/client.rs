@@ -980,32 +980,50 @@ mod tests {
 
     #[test]
     fn what_is_not_the_api_s_is_a_protocol_error() {
-        for (status, body) in [
-            (201, refusal("request")),
-            (204, Vec::new()),
-            (400, b"not json".to_vec()),
-            (404, b"".to_vec()),
-            (404, refusal("other")),
-            (409, refusal("transition")),
-            (422, refusal("stale")),
-            (422, refusal("malformed")),
-            (422, refusal("rate")),
-            (418, refusal("request")),
-            (403, b"{}".to_vec()),
-            (100, Vec::new()),
-            (600, Vec::new()),
+        // The last is text that does not name a category: not a refusal.
+        for (status, body, said) in [
+            (
+                201,
+                refusal("request"),
+                "an unexpected category \"request\"",
+            ),
+            (204, Vec::new(), "the body is not a refusal"),
+            (400, b"not json".to_vec(), "the body is not a refusal"),
+            (404, b"".to_vec(), "the body is not a refusal"),
+            (404, refusal("other"), "an unexpected category \"other\""),
+            (
+                409,
+                refusal("transition"),
+                "an unexpected category \"transition\"",
+            ),
+            (422, refusal("stale"), "an unexpected category \"stale\""),
+            (
+                422,
+                refusal("malformed"),
+                "an unexpected category \"malformed\"",
+            ),
+            (422, refusal("rate"), "an unexpected category \"rate\""),
+            (
+                418,
+                refusal("request"),
+                "an unexpected category \"request\"",
+            ),
+            (403, b"{}".to_vec(), "the body is not a refusal"),
+            (100, Vec::new(), "the body is not a refusal"),
+            (600, Vec::new(), "the body is not a refusal"),
+            (
+                422,
+                br#"{"error": {"message": "why"}}"#.to_vec(),
+                "the body is not a refusal",
+            ),
         ] {
             assert!(
-                matches!(error(status, &body), Error::Protocol { status: s, .. } if s == status),
-                "{status} {}",
-                String::from_utf8_lossy(&body)
+                matches!(error(status, &body), Error::Protocol { status: s, ref message } if s == status && message == said),
+                "{status} {}: {:?}",
+                String::from_utf8_lossy(&body),
+                error(status, &body)
             );
         }
-        // Text that does not name a category is not a refusal.
-        assert!(matches!(
-            error(422, br#"{"error": {"message": "why"}}"#),
-            Error::Protocol { .. }
-        ));
     }
 
     #[test]
