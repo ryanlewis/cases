@@ -99,6 +99,9 @@ CASES_STORE="@FAR@" exec "@BIN@" "$@"
 ///   its own once the file `@FAIL@.go` is there: a pickup's outcome is
 ///   unknown, and it lands when a test says, such as after a read has
 ///   found the message still sent;
+/// - `refuse N`: past the first N events, the next answered with a 500 of
+///   the far side's and not passed on: a write refused, with its outcome
+///   known;
 /// - `late S`: the relayed connection, whose pid is in `@RELAYPID@`,
 ///   killed, and the event passed on S seconds later, past the lease of
 ///   locks held over the relay.
@@ -127,6 +130,18 @@ sub cut {
     kill "KILL", $pid;
     waitpid($pid, 0);
     exit 255;
+}
+# The whole request that starts in $_[0], which may come in more than one
+# read.
+sub whole {
+    my ($request) = @_;
+    until ($request =~ /\r\n\r\n/
+        && length($') >= ($request =~ /^content-length:\s*(\d+)/im ? $1 : 0))
+    {
+        sysread(STDIN, my $more, 65536) or last;
+        $request .= $more;
+    }
+    return $request;
 }
 my $tripped = 0;
 my $losing = 0;
@@ -157,15 +172,16 @@ while ($select->count) {
         if (!$tripped && index($seen, "/events HTTP/1.1") >= 0 && $skip-- <= 0) {
             $tripped = 1;
             cut() if $mode eq "cut";
+            if ($mode eq "refuse") {
+                whole($buffer);
+                my $refused = "refused";
+                my $length = length($refused);
+                syswrite(STDOUT, "HTTP/1.1 500 Internal Server Error\r\n"
+                    . "content-length: $length\r\n\r\n$refused") // die "stdout: $!";
+                next;
+            }
             if ($mode eq "defer") {
-                # The whole request, which may come in more than one read.
-                my $request = $buffer;
-                until ($request =~ /\r\n\r\n/
-                    && length($') >= ($request =~ /^content-length:\s*(\d+)/im ? $1 : 0))
-                {
-                    sysread(STDIN, my $more, 65536) or last;
-                    $request .= $more;
-                }
+                my $request = whole($buffer);
                 # Sent on to a dial-stdio of its own, out of the near side's
                 # reach, once the file "$fail.go" is there; this connection
                 # is cut.
@@ -2357,6 +2373,62 @@ fn a_steady_wait_whose_unknown_pickup_lands_while_it_collects_again_does_not_los
             || stderr.contains(&format!("{sent}: may be picked up, but not printed")),
         "picked up by this wait, and lost unsaid: {status:?}\nstdout: {stdout}\nstderr: {stderr}"
     );
+}
+
+/// A pickup wait whose pickup got no answer finds the message still sent,
+/// and its take of it again is refused; a decision answered ends the wait
+/// then. The first pickup may land yet, so the wait names the message as
+/// one that may be picked up: no later wait takes it once it has (AG-16).
+#[test]
+fn a_wait_that_ends_while_its_unknown_pickup_may_land_yet_names_it() {
+    let f = Forwarding::new();
+    let decision = f.open_decision();
+    let sent = message_to_lead(&f, "Rebase");
+    fs::write(f.env.path("spare"), "1").unwrap();
+    fs::write(f.env.path("trip"), "defer 0").unwrap();
+    let mut wait = spawn(
+        f.env
+            .command(EAGER_BY_LEAD)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let guard = Kill(wait.id());
+    let mut lines = Lines::of(wait.stderr.take().unwrap());
+    lines.wait_for("the wait goes on, trying again", Duration::from_secs(20));
+    // The next read finds the message still sent, and the decision
+    // answered; the take of the message again is refused.
+    fs::write(f.env.path("trip"), "refuse 0").unwrap();
+    f.far(&["answer", &decision, "--option", "1", "--as", "ryan"]);
+    fs::remove_file(f.env.path("fail")).unwrap();
+    let mut stdout = String::new();
+    std::io::Read::read_to_string(&mut wait.stdout.take().unwrap(), &mut stdout).unwrap();
+    let status = wait.wait().unwrap();
+    guard.reaped();
+    let stderr = lines.all();
+    assert_eq!(status.code(), Some(0), "stdout: {stdout}\nstderr: {stderr}");
+    assert!(
+        stdout.contains(&decision),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains(&sent),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("{sent}: not taken:")),
+        "the take again was not refused: {stderr}"
+    );
+    assert!(
+        stderr.contains(&format!("{sent}: may be picked up, but not printed")),
+        "stderr: {stderr}"
+    );
+    // As it may: the first pickup lands, as the wait's.
+    fs::write(f.env.path("fail.go"), "").unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !picked_up_by(&f, &sent, "lead") {
+        assert!(Instant::now() < until, "the pickup did not land");
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// An eager pickup wait whose pickup got no answer and was not stored finds
