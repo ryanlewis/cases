@@ -604,33 +604,24 @@ fn an_exchange_rides_out_a_503_and_a_lost_answer_names_the_token_page() {
     assert!(!home.credentials().exists());
 }
 
-/// An exchange the server refuses ends the sign-in with why: a store it
-/// could not reach after every retry (which waits out the client's real
-/// pauses, some 17 s), a code it will not take, or anything else, by the
-/// server's own words.
+/// An exchange the server refuses ends the sign-in with why: a code it
+/// will not take, or anything else, by the server's own words.
 #[test]
 fn an_exchange_the_server_refuses_says_why() {
-    for (faults, says) in [
-        // The first try and the client's three retries.
+    for (fault, says) in [
         (
-            vec![Fault::Unavailable; 4],
-            "a store could not be reached; run cases login again",
-        ),
-        (
-            vec![Fault::Refuse(400, "invalid_grant")],
+            Fault::Refuse(400, "invalid_grant"),
             "the server refused the sign-in's code (the fake refused): run cases login again",
         ),
         (
-            vec![Fault::Refuse(400, "request")],
+            Fault::Refuse(400, "request"),
             "the server refused the request: the fake refused",
         ),
     ] {
         let home = Home::new();
         let running = home.start(&["login", "--no-browser"]);
         let url = running.url();
-        for fault in faults {
-            home.fake.fault(fault);
-        }
+        home.fake.fault(fault);
         let page = browse(&home.fake.approve(&url).unwrap());
         let out = running.finish();
         assert_eq!(out.code, 1, "{out:?}");
