@@ -441,7 +441,7 @@ fn config_with_nowhere_for_the_file_says_so() {
         assert_eq!(out.stdout, "", "{command}: {out:?}");
         assert!(
             out.stderr
-                .contains("neither an absolute $XDG_CONFIG_HOME nor $HOME is set"),
+                .contains("neither $XDG_CONFIG_HOME nor $HOME is set to an absolute path"),
             "{command}: {out:?}"
         );
     }
@@ -511,6 +511,22 @@ fn a_relative_xdg_directory_is_ignored() {
             "  store                 {}  default\n",
             store.display()
         )),
+        "{out:?}"
+    );
+}
+
+/// A relative `$HOME` counts as unset too: with no absolute
+/// `$XDG_CONFIG_HOME` either, there is no config file to find.
+#[test]
+fn a_relative_home_is_ignored() {
+    let mut env = Env::new();
+    env.unset("XDG_CONFIG_HOME");
+    env.set("HOME", "rel-home");
+    let out = env.run(["config", "path"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("neither $XDG_CONFIG_HOME nor $HOME is set to an absolute path"),
         "{out:?}"
     );
 }

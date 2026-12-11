@@ -375,7 +375,7 @@ fn a_relative_xdg_state_home_is_no_state_directory() {
     assert_eq!(status.code, 1, "{status:?}");
     assert!(
         status.stderr.contains(
-            "cannot find the state directory: neither an absolute $XDG_STATE_HOME nor $HOME is set"
+            "cannot find the state directory: neither $XDG_STATE_HOME nor $HOME is set to an absolute path"
         ),
         "{status:?}"
     );

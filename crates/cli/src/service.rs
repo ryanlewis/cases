@@ -416,14 +416,12 @@ fn system_dir(
     home: Option<OsString>,
     xdg_config: Option<OsString>,
 ) -> Result<(System, PathBuf), Error> {
-    let home = config::home_from(home);
+    let home = home.filter(|home| !home.is_empty()).map(PathBuf::from);
     if os == "macos" {
         let home =
             home.ok_or_else(|| Error::new("cannot find ~/Library/LaunchAgents: $HOME is not set"))?;
         Ok((System::Launchd, home.join("Library").join("LaunchAgents")))
     } else if os == "linux" {
-        // systemd ignores a relative `$HOME` too.
-        let home = home.filter(|home| home.is_absolute());
         let base = config::base_dir_from(xdg_config, home, &[".config"]).ok_or_else(|| {
             Error::new(
                 "cannot find the systemd user directory: neither $XDG_CONFIG_HOME nor $HOME is \
