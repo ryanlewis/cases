@@ -219,28 +219,34 @@ fn stale_briefings(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
         return Ok(());
     }
     if !args.yes {
-        for (key, case) in cases
-            .iter()
-            .filter(|(key, _)| stale.iter().any(|s| s.0 == *key))
-        {
-            writeln!(
-                ctx.out,
-                "{key} pickedup{}, would be closed: {}",
-                pickup_by(case),
-                case.title()
-            )?;
-        }
-        eprintln!(
-            "{} would be closed. Pass --yes to close them.",
-            output::plural(stale.len() as u64, "briefing")
-        );
-        return Ok(());
+        return preview_stale(&cases, &stale, ctx);
     }
     let writer = briefings::writer();
     let written = briefings::close_each(&stale, after, |key, record, revision| {
         write::append(ctx, key, briefings::AUTHOR, record, &writer, Some(revision))
     });
     report(ctx, written, "closed")
+}
+
+/// Without `--yes`: prints each of `cases` that is `stale`, and how to
+/// close them.
+fn preview_stale(cases: &[(Key, Case)], stale: &[(Key, u64)], ctx: &mut Ctx) -> Result<(), Error> {
+    for (key, case) in cases
+        .iter()
+        .filter(|(key, _)| stale.iter().any(|s| s.0 == *key))
+    {
+        writeln!(
+            ctx.out,
+            "{key} pickedup{}, would be closed: {}",
+            pickup_by(case),
+            case.title()
+        )?;
+    }
+    eprintln!(
+        "{} would be closed. Pass --yes to close them.",
+        output::plural(stale.len() as u64, "briefing")
+    );
+    Ok(())
 }
 
 /// Who has `case`, for people: " by NAME", or empty when it has nobody or an
