@@ -399,8 +399,9 @@ pub(crate) struct Owed {
 }
 
 impl Owed {
-    /// Owes no more for the case `key`: its line is out, or a read found
-    /// that it was not this wait's.
+    /// Owes no more for the case `key`: its line is out, it was named on
+    /// stderr as the wait ended, or a read or a take found that it was not
+    /// this wait's.
     pub(crate) fn forget(&mut self, key: Key) {
         self.taken.retain(|owed| *owed != key);
         self.unsure.retain(|owed| *owed != key);
@@ -429,8 +430,10 @@ impl FarLocks {
         })
     }
 
-    /// The cases taken and not printed yet (see [`Writing::owe`]), which a
-    /// signal names on stderr. One is taken out once its line is printed,
+    /// The cases taken and not printed yet (see [`Writing::owe`]), and
+    /// those whose pickup may have landed (see [`Writing::owe_unsure`]),
+    /// which a signal names on stderr, each as what it is. One is taken out
+    /// once its line is printed,
     /// so a signal while it is printed names it too: it may name one that
     /// was printed, but never misses one that was not, and never waits on a
     /// stdout that nobody reads.
@@ -578,6 +581,12 @@ impl Writing<'_> {
         let mut owed = lock(self.owed);
         owed.forget(key);
         owed.unsure.push(key);
+    }
+
+    /// Records that the wait owes nothing for the case `key`: a take of it
+    /// found it was not this wait's.
+    pub(crate) fn forget(&self, key: Key) {
+        lock(self.owed).forget(key);
     }
 }
 

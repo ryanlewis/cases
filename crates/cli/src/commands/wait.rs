@@ -27,7 +27,7 @@ use crate::commands::write;
 use crate::ctx::{self, Ctx};
 use crate::duration;
 use crate::error::{Error, Status};
-use crate::forward::FarLocks;
+use crate::forward::{FarLocks, Writing};
 use crate::output::{self, Actors, CaseJson};
 use crate::store::{AnyStore, Failure, HOLD_MAX, Poller};
 
@@ -605,7 +605,7 @@ fn wait(
     let mut first = None;
     let mut warned = HashSet::new();
     let mut unfolded = HashMap::new();
-    let mut listening = Listening::of(args);
+    let mut listening = Listening::of(args, far);
     // The messages this wait took: a later read finds them picked up, so
     // they are kept here until the wait gives its cases.
     let mut taken: Vec<Turn> = Vec::new();
@@ -805,17 +805,15 @@ impl Asked<'_> {
                     if listening.is_unknown(*key) {
                         // Its key is owed already, as one that may be picked
                         // up, since the pickup went unknown; the far side's
-                        // locks are checked first.
+                        // locks are checked first. Still sent, it stays
+                        // owed so until the take again: the pickup may land
+                        // yet.
                         let writing = self.far.map(FarLocks::write).transpose()?;
-                        if let Some(turn) = listening.recovered(*key, case) {
-                            if let Some(writing) = &writing {
-                                writing.owe(turn.key);
-                            }
+                        let turn = listening.recovered(*key, case);
+                        owe(writing.as_ref(), listening, *key, turn.is_some());
+                        if let Some(turn) = turn {
                             taken.push(turn);
                             continue;
-                        }
-                        if let Some(far) = self.far {
-                            far.owed().forget(*key);
                         }
                     }
                     if self.mood.linger().is_some()
@@ -826,22 +824,15 @@ impl Asked<'_> {
                         continue;
                     }
                     let writing = self.far.map(FarLocks::write).transpose()?;
-                    if let Some(turn) =
-                        listening.message(self.ctx, first, self.since, *key, case, warned)
-                    {
+                    let turn = listening.message(self.ctx, first, self.since, *key, case, warned);
+                    let took = turn.as_ref().is_some_and(|turn| turn.taken);
+                    owe(writing.as_ref(), listening, *key, took);
+                    if let Some(turn) = turn {
                         if turn.taken {
-                            if let Some(writing) = &writing {
-                                writing.owe(turn.key);
-                            }
                             taken.push(turn);
                         } else {
                             found.withdrawn.push(turn);
                         }
-                    }
-                    if let Some(writing) = &writing
-                        && listening.is_unknown(*key)
-                    {
-                        writing.owe_unsure(*key);
                     }
                 }
                 continue;
@@ -892,13 +883,12 @@ impl Asked<'_> {
                 }
             };
             let result = listening.take(self.ctx, key, case, warned);
-            if let Some(writing) = &writing {
-                if matches!(result, Ok(Some(_))) {
-                    writing.owe(key);
-                } else if listening.is_unknown(key) {
-                    writing.owe_unsure(key);
-                }
-            }
+            owe(
+                writing.as_ref(),
+                listening,
+                key,
+                matches!(result, Ok(Some(_))),
+            );
             match result {
                 Ok(Some(turn)) => taken.push(turn),
                 Ok(None) => {}
@@ -1458,12 +1448,19 @@ struct Listening<'a> {
     /// The messages a read found still sent after an unknown pickup, which
     /// the write may yet land on: a retake refused as stale reads back.
     retrying: RefCell<HashSet<Key>>,
+    /// A pickup wait's locks on the far side, which owe the messages it
+    /// names on stderr as it ends no more: a signal after does not name
+    /// them again.
+    far: Option<&'a FarLocks>,
 }
 
 impl Drop for Listening<'_> {
     fn drop(&mut self) {
         for (key, (_, why)) in self.unknown.borrow().iter() {
             warn_unsettled(*key, why);
+            if let Some(far) = self.far {
+                far.owed().forget(*key);
+            }
         }
     }
 }
@@ -1479,7 +1476,7 @@ impl<'a> Listening<'a> {
     /// How a wait with `args` listens, if it does. It picks messages up as
     /// its `--by`, or its first `--worker` when `--by` is not given or is
     /// blank, as `--by "$VAR"` is when the variable is not set.
-    fn of(args: &'a Args) -> Option<Listening<'a>> {
+    fn of(args: &'a Args, far: Option<&'a FarLocks>) -> Option<Listening<'a>> {
         let worker = args.filter.workers.first()?;
         listens(args).then(|| Listening {
             id: None,
@@ -1501,6 +1498,7 @@ impl<'a> Listening<'a> {
             due: None,
             unknown: RefCell::new(HashMap::new()),
             retrying: RefCell::new(HashSet::new()),
+            far,
         })
     }
 
@@ -1633,6 +1631,13 @@ impl<'a> Listening<'a> {
     /// very next event.
     fn own_pickup(&self, revision: u64, now: &Case) -> bool {
         now.state() == State::PickedUp && now.revision() == revision + 1 && self.took(now)
+    }
+
+    /// Whether an earlier pickup of the message `key`, of unknown outcome,
+    /// may land yet: a read found it still sent, and no take has settled it
+    /// since.
+    fn is_retrying(&self, key: Key) -> bool {
+        self.retrying.borrow().contains(&key)
     }
 
     /// Whether the outcome of this wait's pickup of the message `key` is
@@ -1851,6 +1856,21 @@ fn print(
 fn warn_lost(picked: Option<Key>, unprinted: Vec<Key>, why: &str) {
     for key in picked.into_iter().chain(unprinted) {
         ctx::warn(format_args!("{key}: picked up, but not printed: {why}"));
+    }
+}
+
+/// Owes the far side, under `writing`, for the message `key` after a take
+/// of it, or a read that settles an earlier one: as picked up when the wait
+/// `took` it; as one that may be when the pickup's outcome is unknown, or
+/// an earlier pickup of it may land yet; and for nothing otherwise.
+fn owe(writing: Option<&Writing>, listening: &Listening, key: Key, took: bool) {
+    let Some(writing) = writing else { return };
+    if took {
+        writing.owe(key);
+    } else if listening.is_unknown(key) || listening.is_retrying(key) {
+        writing.owe_unsure(key);
+    } else {
+        writing.forget(key);
     }
 }
 
@@ -2126,7 +2146,7 @@ mod tests {
     #[test]
     fn only_the_wait_s_own_next_write_counts_as_its_pickup() {
         let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
-        let listening = Listening::of(&args).unwrap();
+        let listening = Listening::of(&args, None).unwrap();
         let mut mine = message_to_w9();
         write(&mut mine, Author::Agent, &pickup_by("w9"));
         assert_eq!(mine.revision(), 2);
@@ -2152,7 +2172,7 @@ mod tests {
     #[test]
     fn a_read_settles_an_unknown_pickup() {
         let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
-        let listening = Listening::of(&args).unwrap();
+        let listening = Listening::of(&args, None).unwrap();
         let key = Key::new(7).unwrap();
         let unknown = |revision: u64| {
             let why = String::new();
@@ -2380,6 +2400,7 @@ mod tests {
             due: None,
             unknown: RefCell::default(),
             retrying: RefCell::default(),
+            far: None,
         }
     }
 
