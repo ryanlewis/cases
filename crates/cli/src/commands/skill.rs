@@ -245,17 +245,7 @@ fn parts() -> Vec<(&'static str, &'static str)> {
 /// Installs the skill, asking before it replaces a different one.
 fn install(out: &mut impl Write, name: &str, path: Option<&Path>, yes: bool) -> Result<(), Error> {
     let dir = dir(name, path)?;
-    let status = match status(&dir) {
-        Ok(status) => status,
-        Err(_) if yes => Status::Stale,
-        Err(error) => {
-            return Err(Error::new(format!(
-                "cannot read the skill at {}: {error}; pass -y to overwrite it",
-                dir.display()
-            )));
-        }
-    };
-    match status {
+    match installed(&dir, yes)? {
         Status::Installed => {
             writeln!(
                 out,
@@ -264,25 +254,49 @@ fn install(out: &mut impl Write, name: &str, path: Option<&Path>, yes: bool) -> 
             )?;
             return Ok(());
         }
-        Status::Stale if !yes => {
-            if !io::stdin().is_terminal() {
-                return Err(Error::new(format!(
-                    "a different skill is installed at {}; pass -y to overwrite",
-                    dir.display()
-                )));
-            }
-            if !confirm(&format!(
-                "A different skill is installed at {}. Overwrite?",
-                dir.display()
-            ))? {
-                return Err(Error::new("cancelled"));
-            }
-        }
+        Status::Stale if !yes => may_replace(&dir)?,
         Status::Stale | Status::NotInstalled => {}
     }
-    fs::create_dir_all(&dir).map_err(|error| in_dir(&dir, &error))?;
-    fs::write(dir.join(FILE), skill_md()).map_err(|error| in_dir(&dir, &error))?;
+    write_skill(&dir)?;
     writeln!(out, "Installed {name} skill to {}", dir.display())?;
+    Ok(())
+}
+
+/// Writes the skill's file into `dir`, made if it is not there.
+fn write_skill(dir: &Path) -> Result<(), Error> {
+    fs::create_dir_all(dir).map_err(|error| in_dir(dir, &error))?;
+    fs::write(dir.join(FILE), skill_md()).map_err(|error| in_dir(dir, &error))?;
+    Ok(())
+}
+
+/// The status of the skill at `dir`. One that cannot be read counts as
+/// stale with `yes`, to be overwritten, and is refused without it.
+fn installed(dir: &Path, yes: bool) -> Result<Status, Error> {
+    match status(dir) {
+        Ok(status) => Ok(status),
+        Err(_) if yes => Ok(Status::Stale),
+        Err(error) => Err(Error::new(format!(
+            "cannot read the skill at {}: {error}; pass -y to overwrite it",
+            dir.display()
+        ))),
+    }
+}
+
+/// Asks on the terminal whether to replace the different skill at `dir`:
+/// refused with no terminal to ask on, or when the answer is no.
+fn may_replace(dir: &Path) -> Result<(), Error> {
+    if !io::stdin().is_terminal() {
+        return Err(Error::new(format!(
+            "a different skill is installed at {}; pass -y to overwrite",
+            dir.display()
+        )));
+    }
+    if !confirm(&format!(
+        "A different skill is installed at {}. Overwrite?",
+        dir.display()
+    ))? {
+        return Err(Error::new("cancelled"));
+    }
     Ok(())
 }
 
