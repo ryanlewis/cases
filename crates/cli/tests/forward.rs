@@ -41,17 +41,15 @@ struct Forwarding {
 /// whose child has not exited 200 ms after its stdin closed kills the
 /// child's group, as a hold that lost its lease does, and that must not let
 /// go of the far side's locks before their lease runs out. While the file
-/// `@FAIL@` holds a count above 0, it takes one off it, before all else,
-/// and fails as an ssh that cannot connect does. When the file `@TRIP@`
+/// `@FAIL@` is there, before all else, it fails as an ssh that cannot
+/// connect does. When the file `@TRIP@`
 /// is there, after the relay and the spare, it takes it away and runs
 /// [`TRIP`] with the words in it between `dial-stdio` and the connection.
 const SSH: &str = r#"#!/bin/sh
 echo "$*" >> "@LOG@"
 while [ $# -gt 0 ] && [ "$1" != "cases" ]; do shift; done
 shift
-fail=$(cat "@FAIL@" 2>/dev/null || echo 0)
-if [ "$fail" -gt 0 ]; then
-    echo $((fail - 1)) > "@FAIL@"
+if [ -f "@FAIL@" ]; then
     echo "ssh: connect to host devbox port 22: Connection refused" >&2
     exit 255
 fi
@@ -90,15 +88,18 @@ CASES_STORE="@FAR@" exec "@BIN@" "$@"
 /// What the ssh stand-in runs for a connection while the file `@TRIP@` is
 /// there: `dial-stdio`, with what the connection sends passed on to it until
 /// the first event written, a pickup in these tests, and then, as the words
-/// in the file say, `cut N`: nothing more, the far side gone with no answer
-/// and the next N connections failing, so that a pickup's outcome is
-/// unknown and was not stored; or `late S`: the relayed connection, whose
+/// in the file say, `cut`: nothing more, the far side gone with no answer
+/// and `@FAIL@` made, so that the connections after it fail until a test
+/// takes it away, and a pickup's outcome is unknown and was not stored; or
+/// `late S`: the relayed connection, whose
 /// pid is in `@RELAYPID@`, killed, and the event passed on S seconds
 /// later, past the lease of locks held over the relay.
 const TRIP: &str = r#"
 use strict;
 use warnings;
-my ($fail, $relay, $mode, $arg, @command) = @ARGV;
+my ($fail, $relay, $mode, @rest) = @ARGV;
+my $arg = $mode eq "late" ? shift @rest : undef;
+my @command = @rest;
 pipe(my $from, my $to) or die "pipe: $!";
 my $pid = fork() // die "fork: $!";
 if ($pid == 0) {
@@ -108,20 +109,24 @@ if ($pid == 0) {
 }
 close $from;
 my $tripped = 0;
+my $tail = "";
 while (sysread(STDIN, my $buffer, 65536)) {
-    if (!$tripped && index($buffer, "/events HTTP/1.1") >= 0) {
+    # What came before, in case the request line is split between reads.
+    my $seen = $tail . $buffer;
+    $tail = substr($seen, -64);
+    if (!$tripped && index($seen, "/events HTTP/1.1") >= 0) {
         $tripped = 1;
         if ($mode eq "cut") {
             open(my $file, ">", $fail) or die "$fail: $!";
-            print $file "$arg\n";
             close $file;
             kill "KILL", $pid;
             waitpid($pid, 0);
             exit 255;
         }
         open(my $file, "<", $relay) or die "$relay: $!";
-        my $cat = <$file>;
+        my $cat = <$file> // "";
         chomp $cat;
+        $cat =~ /^\d+$/ or die "no relay pid: $cat";
         kill "KILL", $cat;
         sleep $arg;
     }
@@ -1430,6 +1435,13 @@ fn releases_on_a_far_side_out_of_reach(timeout: &str, signalled: Option<(&str, i
 /// might leave it.
 struct Kill(u32);
 
+impl Kill {
+    /// Disarms it, once the process is reaped and its pid may be another's.
+    fn reaped(self) {
+        std::mem::forget(self);
+    }
+}
+
 impl Drop for Kill {
     fn drop(&mut self) {
         let _ = std::process::Command::new("kill")
@@ -1823,38 +1835,25 @@ fn picked_up_by(f: &Forwarding, id: &str, by: &str) -> bool {
 }
 
 /// Starts an eager pickup wait for lead, by lead, whose first pickup gets
-/// no answer and is not stored, with `fails` connections failing after it,
-/// and gives it once it has found the outcome unknown, with its stderr's
-/// lines: its read back failed, and so has a read after it.
-fn picking_up_unknown(f: &Forwarding, fails: u32) -> (std::process::Child, Lines) {
+/// no answer and is not stored, with every connection after it failing
+/// until the file `fail` is taken away, and gives it, a guard that kills it,
+/// and its stderr's lines, once it has found the outcome unknown: its read
+/// back failed, and so has the read after it, which it says on stderr.
+fn picking_up_unknown(f: &Forwarding) -> (std::process::Child, Kill, Lines) {
     // The connection that holds its locks is spared; the one its reads and
     // its pickup go over is tripped.
     fs::write(f.env.path("spare"), "1").unwrap();
-    fs::write(f.env.path("trip"), format!("cut {fails}")).unwrap();
+    fs::write(f.env.path("trip"), "cut").unwrap();
     let mut wait = spawn(
         f.env
             .command(EAGER_BY_LEAD)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
     );
-    let lines = Lines::of(wait.stderr.take().unwrap());
-    let fail = || {
-        fs::read_to_string(f.env.path("fail"))
-            .ok()
-            .and_then(|text| text.trim().parse::<u32>().ok())
-    };
-    // Three tries of the read back, and one of the next read.
-    let until = Instant::now() + Duration::from_secs(20);
-    while fail().is_none_or(|left| left + 4 > fails) {
-        assert!(
-            Instant::now() < until,
-            "the pickup was not cut: {:?}",
-            fail()
-        );
-        assert!(wait.try_wait().unwrap().is_none(), "the wait ended");
-        thread::sleep(Duration::from_millis(50));
-    }
-    (wait, lines)
+    let guard = Kill(wait.id());
+    let mut lines = Lines::of(wait.stderr.take().unwrap());
+    lines.wait_for("the wait goes on, trying again", Duration::from_secs(20));
+    (wait, guard, lines)
 }
 
 /// A child's stderr, read on a thread of its own a line at a time, so that
@@ -1869,11 +1868,17 @@ impl Lines {
         use std::io::BufRead as _;
         let (send, lines) = std::sync::mpsc::channel();
         thread::spawn(move || {
-            for line in std::io::BufReader::new(stderr).lines() {
-                let Ok(line) = line else { break };
-                if send.send(line).is_err() {
+            let mut stderr = std::io::BufReader::new(stderr);
+            let mut line = Vec::new();
+            while stderr
+                .read_until(b'\n', &mut line)
+                .is_ok_and(|read| read > 0)
+            {
+                let text = String::from_utf8_lossy(&line);
+                if send.send(text.trim_end_matches('\n').to_owned()).is_err() {
                     break;
                 }
+                line.clear();
             }
         });
         Lines {
@@ -1914,15 +1919,19 @@ impl Lines {
 fn a_pickup_wait_signalled_with_a_pickup_of_unknown_outcome_names_the_message() {
     let f = Forwarding::new();
     let sent = message_to_lead(&f, "Rebase");
-    let (wait, lines) = picking_up_unknown(&f, 1000);
+    let (wait, guard, lines) = picking_up_unknown(&f);
     signal("TERM", wait.id());
     let waited = wait.wait_with_output().unwrap();
+    guard.reaped();
     assert_eq!(
         std::os::unix::process::ExitStatusExt::signal(&waited.status),
         Some(15),
         "{waited:?}"
     );
     let stderr = lines.all();
+    // Pinned as it is: a signal names a pickup of unknown outcome as picked
+    // up, where the wait's own end says "may be picked up". The wording is
+    // to change; that the message is named is what this test is for.
     assert!(
         stderr.contains(&format!(
             "{sent}: picked up, but not printed: a signal ended the wait\n"
@@ -1939,8 +1948,10 @@ fn a_pickup_wait_signalled_with_a_pickup_of_unknown_outcome_names_the_message() 
 fn a_pickup_wait_takes_again_a_message_its_unstored_pickup_left_sent() {
     let f = Forwarding::new();
     let sent = message_to_lead(&f, "Rebase");
-    let (wait, lines) = picking_up_unknown(&f, 4);
+    let (wait, guard, lines) = picking_up_unknown(&f);
+    fs::remove_file(f.env.path("fail")).unwrap();
     let waited = wait.wait_with_output().unwrap();
+    guard.reaped();
     let stderr = lines.all();
     assert_eq!(waited.status.code(), Some(0), "{stderr}");
     let stdout = String::from_utf8_lossy(&waited.stdout);
@@ -1957,15 +1968,16 @@ fn a_pickup_wait_takes_again_a_message_its_unstored_pickup_left_sent() {
 fn a_pickup_of_unknown_outcome_found_another_s_is_no_longer_owed() {
     let f = Forwarding::new();
     let sent = message_to_lead(&f, "Rebase");
-    let (wait, mut lines) = picking_up_unknown(&f, 1000);
+    let (wait, guard, mut lines) = picking_up_unknown(&f);
     f.far(&["pickup", &sent, "--by", "other"]);
-    fs::write(f.env.path("fail"), "0").unwrap();
+    fs::remove_file(f.env.path("fail")).unwrap();
     lines.wait_for(
         &format!("{sent}: may be picked up, but not printed:"),
         Duration::from_secs(20),
     );
     signal("TERM", wait.id());
     let waited = wait.wait_with_output().unwrap();
+    guard.reaped();
     assert_eq!(
         std::os::unix::process::ExitStatusExt::signal(&waited.status),
         Some(15),
@@ -1989,10 +2001,12 @@ fn a_pickup_wait_whose_locks_lapse_between_two_pickups_prints_the_first() {
     fs::write(f.env.path("relay"), "1").unwrap();
     fs::write(f.env.path("trip"), "late 2").unwrap();
     let wait = picking_up_by(&f, f.env.command(EAGER_BY_LEAD));
+    let guard = Kill(wait.id());
     let (_, holder) = taken(&f, "worker-lead-");
     let far: u32 = holder.split_whitespace().next().unwrap().parse().unwrap();
     let _far = Kill(far);
     let waited: Output = wait.wait_with_output().unwrap().into();
+    guard.reaped();
     assert_eq!(waited.code, 0, "{waited:?}");
     assert_eq!(waited.stdout.lines().count(), 1, "{waited:?}");
     assert!(waited.stdout.contains(&first), "{waited:?}");
