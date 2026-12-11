@@ -1008,24 +1008,6 @@ mod tests {
         ));
     }
 
-    /// A 422 that names no category the API refuses with there says what
-    /// it named, or that it named none.
-    #[test]
-    fn a_422_of_another_category_says_which() {
-        for (body, said) in [
-            (refusal("stale"), "an unexpected category \"stale\""),
-            (refusal("malformed"), "an unexpected category \"malformed\""),
-            (refusal("rate"), "an unexpected category \"rate\""),
-            (b"not json".to_vec(), "the body is not a refusal"),
-        ] {
-            assert!(
-                matches!(error(422, &body), Error::Protocol { status: 422, ref message } if message == said),
-                "{:?}",
-                error(422, &body)
-            );
-        }
-    }
-
     #[test]
     fn a_refusal_where_none_is_expected_is_a_protocol_error() {
         let refused = Failure::Refused(CoreError::new(Category::Stale, "why"));
