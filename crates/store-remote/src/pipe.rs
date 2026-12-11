@@ -1075,6 +1075,45 @@ mod tests {
         assert!(pipe.reaped);
     }
 
+    /// What `look` gives for a pipe to a child that runs on, within 5 s:
+    /// on another thread, so that a look that never ends fails the test, not
+    /// hangs it.
+    fn within_bound<T: Send + 'static>(look: impl FnOnce(&mut Pipe) -> T + Send + 'static) -> T {
+        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args(["30"]));
+        let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
+        let (send, got) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = send.send(look(&mut pipe));
+        });
+        got.recv_timeout(Duration::from_secs(5))
+            .expect("it ended within 5 s")
+    }
+
+    /// A child that runs on has not exited: the look gives up at once with
+    /// no grace, and with one, once it is over.
+    #[test]
+    fn a_child_that_runs_on_has_not_exited_once_the_grace_is_over() {
+        let (now, later, reaped) = within_bound(|pipe| {
+            let now = pipe.exited(Duration::ZERO);
+            let start = Instant::now();
+            let later = pipe
+                .exited(Duration::from_millis(50))
+                .map(|_| start.elapsed());
+            (now, later, pipe.reaped)
+        });
+        assert_eq!((now, later, reaped), (None, None, false));
+    }
+
+    /// A child that runs on is killed and reaped at once.
+    #[test]
+    fn a_child_that_runs_on_is_killed_at_once() {
+        let status = within_bound(|pipe| {
+            pipe.kill();
+            pipe.child.try_wait()
+        });
+        assert!(matches!(status, Ok(Some(_))), "{status:?}");
+    }
+
     /// A child killed by a signal has exited, with no code.
     #[cfg(target_os = "linux")]
     #[test]
