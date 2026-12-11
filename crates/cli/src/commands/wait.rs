@@ -803,15 +803,19 @@ impl Asked<'_> {
             if case.kind() == Kind::Message {
                 if let Some(listening) = listening {
                     if listening.is_unknown(*key) {
-                        // Its key is owed already, since the pickup went
-                        // unknown; the far side's locks are checked first.
-                        let _writing = self.far.map(FarLocks::write).transpose()?;
+                        // Its key is owed already, as one that may be picked
+                        // up, since the pickup went unknown; the far side's
+                        // locks are checked first.
+                        let writing = self.far.map(FarLocks::write).transpose()?;
                         if let Some(turn) = listening.recovered(*key, case) {
+                            if let Some(writing) = &writing {
+                                writing.owe(turn.key);
+                            }
                             taken.push(turn);
                             continue;
                         }
                         if let Some(far) = self.far {
-                            far.owed().retain(|owed| owed != key);
+                            far.owed().forget(*key);
                         }
                     }
                     if self.mood.linger().is_some()
@@ -837,7 +841,7 @@ impl Asked<'_> {
                     if let Some(writing) = &writing
                         && listening.is_unknown(*key)
                     {
-                        writing.owe(*key);
+                        writing.owe_unsure(*key);
                     }
                 }
                 continue;
@@ -888,10 +892,12 @@ impl Asked<'_> {
                 }
             };
             let result = listening.take(self.ctx, key, case, warned);
-            if let Some(writing) = &writing
-                && (listening.is_unknown(key) || matches!(result, Ok(Some(_))))
-            {
-                writing.owe(key);
+            if let Some(writing) = &writing {
+                if matches!(result, Ok(Some(_))) {
+                    writing.owe(key);
+                } else if listening.is_unknown(key) {
+                    writing.owe_unsure(key);
+                }
             }
             match result {
                 Ok(Some(turn)) => taken.push(turn),
@@ -1852,7 +1858,7 @@ fn warn_lost(picked: Option<Key>, unprinted: Vec<Key>, why: &str) {
 /// line is out.
 fn settle(far: Option<&FarLocks>, key: Key) {
     if let Some(mut owed) = far.map(FarLocks::owed) {
-        owed.retain(|owed| *owed != key);
+        owed.forget(key);
     }
 }
 
