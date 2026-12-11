@@ -2151,6 +2151,40 @@ fn a_steady_wait_collecting_a_message_its_unknown_pickup_left_sent_names_it_on_a
     assert!(!picked_up_by(&f, &sent, "lead"), "{stderr}");
 }
 
+/// Waits until the process `pid` is stuck writing to a full pipe, as its
+/// stderr: on Linux, by what one of its threads waits in, read twice in a
+/// row; elsewhere, by a second's sleep.
+fn stuck_writing(pid: u32) {
+    #[cfg(target_os = "linux")]
+    {
+        let writing = || {
+            fs::read_dir(format!("/proc/{pid}/task"))
+                .unwrap()
+                .flatten()
+                .any(|task| {
+                    fs::read_to_string(task.path().join("wchan"))
+                        .is_ok_and(|wchan| wchan.trim() == "pipe_write")
+                })
+        };
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            if writing() {
+                thread::sleep(Duration::from_millis(200));
+                if writing() {
+                    return;
+                }
+            }
+            assert!(Instant::now() < until, "not stuck writing");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
 /// A pickup wait whose stderr is full, as a pipe nobody reads is, and which
 /// is stuck naming a pickup of unknown outcome there, still lets go of its
 /// locks on the far side at a signal: it names nothing while it holds a
@@ -2199,7 +2233,7 @@ fn a_pickup_wait_stuck_naming_an_unknown_pickup_on_a_full_stderr_lets_go_at_a_si
         assert!(Instant::now() < until, "the wait did not read again");
         thread::sleep(Duration::from_millis(50));
     }
-    thread::sleep(Duration::from_secs(1));
+    stuck_writing(wait.id());
     assert!(kept(&lock, &holder), "let go before the signal");
     signal("TERM", wait.id());
     let signalled = Instant::now();

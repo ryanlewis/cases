@@ -818,10 +818,16 @@ impl Asked<'_> {
                         // Named on stderr, when it moved on past the pickup,
                         // with no write under the locks on its way, so that
                         // a stderr nobody reads does not keep a signal from
-                        // letting go of them. It is owed until the take
-                        // below finds whether it is this wait's.
+                        // letting go of them. Named, it is owed no more,
+                        // even when the locks lapse before the take below;
+                        // still sent, it is owed until that take settles it.
                         drop(writing);
                         listening.say();
+                        if !listening.is_retrying(*key)
+                            && let Some(far) = self.far
+                        {
+                            far.owed().forget(*key);
+                        }
                     }
                     if self.mood.linger().is_some()
                         && case.state() == State::Sent
@@ -1682,7 +1688,9 @@ impl<'a> Listening<'a> {
     /// Settles the unknown pickup of the message `key` by `case`, as a read
     /// found it: the turn of the message when the pickup was stored, or
     /// none, the message being as any other, when it is still sent. One
-    /// that has moved on past the pickup cannot say, and is named on stderr.
+    /// that has moved on past the pickup cannot say, and is to be named on
+    /// stderr: that is held for [`Listening::say`], which the caller calls
+    /// once it has no write under the far side's locks on its way.
     fn recovered(&self, key: Key, case: &Case) -> Option<Turn> {
         let (revision, why) = self.unknown.borrow_mut().remove(&key)?;
         if !self.own_pickup(revision, case) {
@@ -1719,9 +1727,11 @@ impl<'a> Listening<'a> {
     /// it at, as this wait's name, and gives the turn of the message as it
     /// is after, or `None` when another session took it first or the human
     /// edited or withdrew it since the read. Only a failure of another sort
-    /// is said, on stderr, and once in the wait, in `warned`: a store that
-    /// cannot be written would otherwise say it at every read. An edited
-    /// message is taken at its new revision on the next read.
+    /// is to be said on stderr, and once in the wait, in `warned`: a store
+    /// that cannot be written would otherwise say it at every read. That is
+    /// held for [`Listening::say`], which the caller calls once it has no
+    /// write under the far side's locks on its way. An edited message is
+    /// taken at its new revision on the next read.
     ///
     /// # Errors
     ///
