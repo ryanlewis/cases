@@ -808,8 +808,8 @@ impl Asked<'_> {
                         // locks are checked first. Still sent, it stays
                         // owed so until the take again: the pickup may land
                         // yet. A later read that finds it moved on settles
-                        // it here: taken when the pickup landed, and owed no
-                        // more otherwise.
+                        // it here: named when the pickup may have landed,
+                        // and owed no more either way.
                         let writing = self.far.map(FarLocks::write).transpose()?;
                         let turn = listening.recovered(*key, case);
                         if let Some(turn) = turn {
@@ -1690,7 +1690,7 @@ impl<'a> Listening<'a> {
 
     /// Whether an earlier pickup of the message `key` that a read found the
     /// message still sent after is settled, as `case` is: the message has
-    /// moved on from the revision the pickup was written at, by that pickup
+    /// moved on from the revision the pickup was written at, by a pickup
     /// landing or by anything else, after which it can land no more.
     fn moved_on(&self, key: Key, case: &Case) -> bool {
         self.retrying
@@ -1711,9 +1711,11 @@ impl<'a> Listening<'a> {
     /// that has moved on past the pickup cannot say, and is to be named on
     /// stderr: that is held for [`Listening::say`], which the caller calls
     /// once it has no write under the far side's locks on its way. A pickup
-    /// a read found still sent may land later: the read that finds it
-    /// landed gives its turn too, and one that finds the message moved on
-    /// otherwise settles it as not this wait's.
+    /// a read found still sent may land later, as may another wait's by the
+    /// same name, which no read can tell from it: a read that finds the
+    /// message moved on to a pickup by this wait's name names it so too,
+    /// and one that finds it moved on otherwise settles it as not this
+    /// wait's.
     fn recovered(&self, key: Key, case: &Case) -> Option<Turn> {
         let unknown = self.unknown.borrow_mut().remove(&key);
         if let Some((revision, why)) = unknown {
@@ -1729,10 +1731,11 @@ impl<'a> Listening<'a> {
             if !self.moved_on(key, case) {
                 return None;
             }
-            let (revision, _) = self.retrying.borrow_mut().remove(&key)?;
-            if !self.own_pickup(revision, case) {
-                return None;
+            let (revision, why) = self.retrying.borrow_mut().remove(&key)?;
+            if self.own_pickup(revision, case) {
+                self.later.borrow_mut().push(unsettled(key, &why));
             }
+            return None;
         }
         Some(Turn {
             key,
@@ -2278,17 +2281,19 @@ mod tests {
         let turn = listening.recovered(key, &mine).unwrap();
         assert!(turn.taken && turn.fresh && turn.key == key);
         assert!(!listening.is_unknown(key));
-        // Still sent, and then picked up by it: its own, taken late.
+        // Still sent, and then picked up by its name: named, not taken, as
+        // another wait by the same name may have taken it.
         unknown(1);
         assert!(listening.recovered(key, &message_to_w9()).is_none());
         assert!(listening.is_retrying(key));
         assert!(listening.recovered(key, &message_to_w9()).is_none());
         assert!(listening.is_retrying(key));
-        let turn = listening.recovered(key, &mine).unwrap();
-        assert!(turn.taken && turn.key == key);
+        assert!(listening.recovered(key, &mine).is_none());
         assert!(!listening.is_retrying(key));
+        assert_eq!(listening.later.take().len(), 1);
         // Nor is a key it no longer waits on found again.
         assert!(listening.recovered(key, &mine).is_none());
+        assert!(listening.later.borrow().is_empty());
         // Still sent, and then taken by another: settled, not its own.
         unknown(1);
         assert!(listening.recovered(key, &message_to_w9()).is_none());
@@ -2296,6 +2301,7 @@ mod tests {
         write(&mut theirs, Author::Agent, &pickup_by("w8"));
         assert!(listening.recovered(key, &theirs).is_none());
         assert!(!listening.is_retrying(key));
+        assert!(listening.later.borrow().is_empty());
     }
 
     /// A failure of a forwarded store.

@@ -2359,8 +2359,9 @@ fn a_pickup_wait_stuck_naming_an_unknown_pickup_on_a_full_stderr_lets_go_at_a_si
 
 /// A steady wait whose pickup at its print got no answer finds the message
 /// still sent at its next read, and collects it again; the pickup then
-/// lands. The message is this wait's: it prints it or, at the least, names
-/// it as one that may be picked up, as no later wait takes it (AG-16).
+/// lands. The message may be this wait's, or another's by the same name:
+/// it names it as one that may be picked up, as no later wait takes it
+/// (AG-16).
 #[test]
 fn a_steady_wait_whose_unknown_pickup_lands_while_it_collects_again_does_not_lose_it() {
     let f = Forwarding::new();
@@ -2413,13 +2414,13 @@ fn a_steady_wait_whose_unknown_pickup_lands_while_it_collects_again_does_not_los
         stdout.contains(&second) && stdout.contains(&third),
         "{status:?}\nstdout: {stdout}\nstderr: {stderr}"
     );
-    assert!(
-        stdout.contains(&sent),
-        "picked up by this wait, and not printed: {status:?}\nstdout: {stdout}\nstderr: {stderr}"
-    );
-    assert!(
-        !stderr.contains(&format!("{sent}: may be picked up")),
-        "printed, and named as not: {stderr}"
+    assert!(!stdout.contains(&sent), "{status:?}\nstdout: {stdout}");
+    assert_eq!(
+        stderr
+            .matches(&format!("{sent}: may be picked up, but not printed"))
+            .count(),
+        1,
+        "picked up by this wait's name, and lost unsaid: {status:?}\nstdout: {stdout}\nstderr: {stderr}"
     );
 }
 
