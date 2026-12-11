@@ -1806,21 +1806,18 @@ impl<'a> Listening<'a> {
         match taken {
             Ok(after) => Ok(Some(turn(after))),
             Err(error) if matches!(error.status(), Status::Stale | Status::Transition) => {
-                // Refused, perhaps because the earlier pickup, of unknown
-                // outcome, landed after a read found the message still
-                // sent: a pickup by this wait's name is left to be named,
-                // as a read would leave it (see [`Listening::moved_on`]).
-                if self.is_retrying(key) {
+                // Refused because the earlier pickup, of unknown outcome,
+                // landed after a read found the message still sent.
+                if self.retrying.borrow_mut().remove(&key).is_some() {
                     match ctx.case(key) {
-                        Ok(now) if !self.moved_on(key, &now) => {}
-                        Ok(_) => {
-                            self.retrying.borrow_mut().remove(&key);
+                        Ok(now) if self.own_pickup(case.revision(), &now) => {
+                            return Ok(Some(turn(now)));
                         }
                         Err(_) => {
-                            self.retrying.borrow_mut().remove(&key);
                             let unknown = (case.revision(), error.to_string());
                             self.unknown.borrow_mut().insert(key, unknown);
                         }
+                        Ok(_) => {}
                     }
                 }
                 Ok(None)
