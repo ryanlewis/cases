@@ -851,8 +851,11 @@ impl Drop for Pipe {
 impl Pipe {
     /// Kills the child and its process group, and reaps it. The group is
     /// killed only while the child is not reaped, while its id cannot be
-    /// another's.
+    /// another's: on Linux its status is read first, which finds a child
+    /// something else reaped.
     fn kill(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.status();
         if !self.reaped {
             #[cfg(unix)]
             let _ = rustix::process::kill_process_group(
@@ -1057,6 +1060,36 @@ mod tests {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    /// Nor is a child something else reaped killed by its id, which may now
+    /// be another's, even when nothing looked for its status first.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_reaped_by_something_else_is_not_killed_by_its_id() {
+        use rustix::process::{Pid, WaitOptions, waitpid};
+        let dial = Arc::new(Dial::new("true", "exec:true"));
+        let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
+        waitpid(Some(Pid::from_child(&pipe.child)), WaitOptions::empty()).unwrap();
+        pipe.kill();
+        assert!(pipe.reaped);
+    }
+
+    /// A child killed by a signal has exited, with no code.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_killed_by_a_signal_has_exited() {
+        use std::os::unix::process::ExitStatusExt;
+        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args(["30"]));
+        let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
+        rustix::process::kill_process(
+            rustix::process::Pid::from_child(&pipe.child),
+            rustix::process::Signal::KILL,
+        )
+        .unwrap();
+        let status = pipe.exited(Duration::from_secs(5)).expect("it exited");
+        assert_eq!((status.code(), status.signal()), (None, Some(9)));
+        assert!(!pipe.reaped);
     }
 
     /// A pipe that is not stuck closes the child's stdin, and gives it its
