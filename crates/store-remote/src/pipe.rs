@@ -209,7 +209,7 @@ struct Stdin {
     /// In a mutex for the same reason as the pipe's `stdout`.
     written: Mutex<Receiver<io::Result<()>>>,
     /// Set once a write was not done in time, or its answer did not come in
-    /// time ([`Pipe::give_up`]). The write's bytes may be in the pipe in
+    /// time ([`Pipe::refuse_more`]). The write's bytes may be in the pipe in
     /// part, or the answer may come late, so the child cannot take another
     /// request: each later write fails at once.
     stuck: bool,
@@ -397,14 +397,11 @@ impl Pipe {
         }
     }
 
-    /// Marks the request on its way as given up on, when its answer did not
-    /// come in time, as a write not done in time is: the pipe takes no
-    /// other. Its child is killed at once when it is dropped, as it is
-    /// whenever a request's answer was not read to its end. For a local
-    /// child, such as an `exec:` forward's, that keeps a write the caller
-    /// was told failed from landing afterwards. Over ssh the request may be
-    /// on the far side already, so it may or may not have been stored.
-    fn give_up(&mut self) {
+    /// Makes the pipe take no other request, once a request's answer did not
+    /// come in time, as a write not done in time does: the late answer would
+    /// be read as the next one's. Whether its child is killed at once when
+    /// it is dropped is the pipe's [`Answer`]'s to say.
+    fn refuse_more(&mut self) {
         if let Some(stdin) = self.stdin.as_mut() {
             stdin.stuck = true;
         }
@@ -474,7 +471,12 @@ impl Pipe {
     /// length and a body of at most `limit` bytes, within `timeout`: its
     /// status and body. The connection stays open after it. An answer that
     /// does not come in time leaves the pipe taking no other request. With
-    /// `give_up`, the request is given up as [`Pipe::give_up`] says; without
+    /// `give_up`, the request is given up: the child is killed at once when
+    /// the pipe is dropped, as it is for any answer not read to its end. For
+    /// a local child, such as an `exec:` forward's, that keeps a write the
+    /// caller was told failed from landing afterwards; over ssh the request
+    /// may be on the far side already, so it may or may not have been
+    /// stored. Without
     /// it, the child keeps its grace when the pipe is dropped, for a request
     /// that is better late than never if the child finishes within it, such
     /// as a hold's release.
@@ -505,7 +507,7 @@ impl Pipe {
                     return Err(ureq::Error::Io(error));
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    self.give_up();
+                    self.refuse_more();
                     if !give_up {
                         self.answer = Answer::Late;
                     }
@@ -716,7 +718,7 @@ impl Transport for Pipe {
                     // The wait for a 100 Continue ends with the body sent
                     // all the same, so it gives up nothing.
                     if timeout.reason != ureq::Timeout::Await100 {
-                        self.give_up();
+                        self.refuse_more();
                     }
                     return Err(ureq::Error::Timeout(timeout.reason));
                 }
@@ -760,7 +762,7 @@ impl Transport for Pipe {
                 return false;
             }
         }
-        matches!(self.child.try_wait(), Ok(None))
+        self.exited(Duration::ZERO).is_none()
     }
 }
 
@@ -779,7 +781,10 @@ impl Drop for Pipe {
     /// So is a child whose answer was not read to its end, whatever ended
     /// the wait for it, for the second reason: a local child, killed,
     /// cannot store the request after all. A patient exchange's child
-    /// keeps its grace.
+    /// keeps its grace. The HTTP client says an answer was read to its end
+    /// only as it keeps the pipe for another request: a pipe it drops
+    /// after an answer, such as one the child sent more than, or closed
+    /// after, has its child killed at once too.
     fn drop(&mut self) {
         let stuck = self.stdin.as_ref().is_some_and(|stdin| stdin.stuck);
         let at_once = match self.answer {

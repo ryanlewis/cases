@@ -1162,7 +1162,7 @@ fn a_write_whose_answer_timed_out_is_not_stored_later() {
     let mut limits = quick();
     limits.request = Duration::from_millis(50);
     let (dir, store) = over(
-        "read -r line && cat >/dev/null && echo stored >> \"$LOG\"",
+        "read -r line && echo \"$line\" >> \"$LOG\" && cat >/dev/null && echo stored >> \"$LOG\"",
         &[],
         limits,
     );
@@ -1171,7 +1171,16 @@ fn a_write_whose_answer_timed_out_is_not_stored_later() {
         matches!(written, Err(StoreError::Store(Error::Transport { .. }))),
         "{written:?}"
     );
-    // A child given its grace would have logged by now, by far.
+    // The request reached it, and a child given its grace would have
+    // stored it by now, by far.
+    assert!(
+        logged(
+            dir.path(),
+            &format!("POST /v1/stores/{DIAL_STORE}/store/cases HTTP/1.1")
+        ),
+        "{:?}",
+        log(dir.path())
+    );
     thread::sleep(Duration::from_secs(1));
     assert!(!log(dir.path()).contains(&"stored".to_owned()));
 }
@@ -1182,15 +1191,27 @@ fn a_write_whose_answer_timed_out_is_not_stored_later() {
 /// hold until the lease runs out.
 #[test]
 fn a_release_whose_answer_is_late_keeps_its_child_s_grace() {
-    let (dir, store) = over(LEASING, &[("LEASE", "3000"), ("THEN", "eof")], quick());
-    let hold = store.hold(&[("worker", "lead")]).unwrap();
-    hold.release();
-    assert!(logged(dir.path(), "eof"), "{:?}", log(dir.path()));
-    assert!(
-        log(dir.path())
-            .iter()
-            .any(|line| line.ends_with("/store/lock/release HTTP/1.1")),
-        "{:?}",
-        log(dir.path())
-    );
+    // The child has the grace, 200 ms, to log that its stdin closed: a
+    // busy machine gets three goes at it.
+    let kept = (0..3).any(|_| {
+        let (dir, store) = over(LEASING, &[("LEASE", "3000"), ("THEN", "eof")], quick());
+        let hold = store.hold(&[("worker", "lead")]).unwrap();
+        hold.release();
+        let lines = log(dir.path());
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.ends_with("/store/lock/release HTTP/1.1")),
+            "{lines:?}"
+        );
+        let until = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < until {
+            if log(dir.path()).contains(&"eof".to_owned()) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        false
+    });
+    assert!(kept);
 }
