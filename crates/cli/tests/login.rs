@@ -604,6 +604,66 @@ fn an_exchange_rides_out_a_503_and_a_lost_answer_names_the_token_page() {
     assert!(!home.credentials().exists());
 }
 
+/// An exchange the server refuses ends the sign-in with why: a store it
+/// could not reach after every retry (which waits out the client's real
+/// pauses, some 17 s), a code it will not take, or anything else, by the
+/// server's own words.
+#[test]
+fn an_exchange_the_server_refuses_says_why() {
+    for (faults, says) in [
+        // The first try and the client's three retries.
+        (
+            vec![Fault::Unavailable; 4],
+            "a store could not be reached; run cases login again",
+        ),
+        (
+            vec![Fault::Refuse(400, "invalid_grant")],
+            "the server refused the sign-in's code (the fake refused): run cases login again",
+        ),
+        (
+            vec![Fault::Refuse(400, "request")],
+            "the server refused the request: the fake refused",
+        ),
+    ] {
+        let home = Home::new();
+        let running = home.start(&["login", "--no-browser"]);
+        let url = running.url();
+        for fault in faults {
+            home.fake.fault(fault);
+        }
+        let page = browse(&home.fake.approve(&url).unwrap());
+        let out = running.finish();
+        assert_eq!(out.code, 1, "{out:?}");
+        assert!(page.contains("The sign-in failed"), "{page}");
+        assert_eq!(
+            out.stderr.lines().last().unwrap(),
+            format!("Error: {}: {says}", home.fake.url()),
+            "{out:?}"
+        );
+        assert!(!home.credentials().exists());
+    }
+}
+
+/// Over ssh, with no display to open a browser on, the sign-in says to use
+/// --device.
+#[test]
+fn over_ssh_with_no_display_the_sign_in_points_at_device() {
+    let mut home = Home::new();
+    home.env.set("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22");
+    home.env.unset("DISPLAY");
+    let running = home.start(&["login", "--no-browser"]);
+    let url = running.url();
+    let page = browse(&home.fake.approve(&url).unwrap());
+    let out = running.finish();
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(page.contains("Signed in as ryan."), "{page}");
+    assert!(
+        out.stderr
+            .contains("No browser on this machine? Run cases login --device instead.\n"),
+        "{out:?}"
+    );
+}
+
 #[test]
 fn signing_in_again_revokes_the_token_it_replaces() {
     let home = Home::new();

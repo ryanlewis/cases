@@ -1343,6 +1343,39 @@ mod tests {
         assert!(error.ends_with("is a directory"), "{error}");
     }
 
+    /// A path that is none or names no file is refused, and so is one in a
+    /// directory that cannot be read.
+    #[test]
+    fn a_token_file_that_cannot_be_one_is_refused() {
+        let error = target_file(Path::new(""), false).unwrap_err().to_string();
+        assert!(error.starts_with("--file  is not a path: "), "{error}");
+        let error = target_file(Path::new("/"), true).unwrap_err().to_string();
+        assert_eq!(error, "--file / names no file");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dir = tempfile::tempdir().unwrap();
+            let shut = dir.path().join("shut");
+            fs::create_dir(&shut).unwrap();
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+            let path = shut.join("agent.token");
+            // Root reads it anyway: there is then no error to see.
+            if fs::symlink_metadata(&path)
+                .is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+            {
+                let error = target_file(&path, false).unwrap_err().to_string();
+                assert!(
+                    error.starts_with(&format!("{} cannot be read: ", path.display())),
+                    "{error}"
+                );
+            } else {
+                eprintln!("skipped: this user can read a directory of mode 000");
+            }
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+
     #[test]
     fn html_is_escaped_on_the_page() {
         assert_eq!(
