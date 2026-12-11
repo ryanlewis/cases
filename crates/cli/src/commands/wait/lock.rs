@@ -107,9 +107,12 @@ pub(crate) fn take(store: &Path, scopes: &[Scope]) -> Result<Held, Refusal> {
 }
 
 /// Writes who holds a lock, the process `pid` since `started`, to its
-/// `file`.
+/// `file`, built first and written in one write: a second wait that reads
+/// the file as it is written finds it empty or whole, never a pid with no
+/// time or a time cut short. A formatted write would make a write of each
+/// piece.
 fn say_holder(file: &mut impl Write, pid: u32, started: &Time) -> std::io::Result<()> {
-    writeln!(file, "{pid} {started}")
+    file.write_all(format!("{pid} {started}\n").as_bytes())
 }
 
 /// The directory of the locks for the store at `store`: beside it, named

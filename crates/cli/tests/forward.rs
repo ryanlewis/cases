@@ -1260,8 +1260,8 @@ fn a_pickup_wait_on_the_far_store_and_one_forwarded_to_it_by_a_symlink_refuse_ea
             .stderr(Stdio::piped()),
     );
     let until = Instant::now() + Duration::from_secs(10);
-    // A holder writes its line after it takes the lock, in parts: until the
-    // whole of a new one is there, a refusal could not name it.
+    // A holder writes its line just after it takes the lock: until a new
+    // one is there, a refusal could not name it.
     while holder(&locks, "worker-lead-")
         .is_none_or(|now| Some(&now) == before.as_ref() || !now.ends_with('\n'))
     {
@@ -1451,8 +1451,8 @@ impl Drop for Kill {
 }
 
 /// The far side's lock file whose name starts with `prefix`, and the line
-/// its holder's take wrote in it, once all of it is there: a take writes
-/// it in parts.
+/// its holder's take wrote in it, once it is there: a take writes it just
+/// after it locks the file.
 fn taken(f: &Forwarding, prefix: &str) -> (PathBuf, String) {
     let lock = fs::read_dir(f.far.with_file_name("far.db-waits"))
         .unwrap()
