@@ -592,7 +592,7 @@ Tally: 460 criteria, 394 covered, 59 by hand, 5 gap, 0 question, 2 n/a.
 - A store given by id is never looked up, and a 401 or 410 on it fails at once: `crates/cli/tests/remote.rs::an_id_is_never_looked_up`
 - A token that does not open the store is refused, and the CLI says it is not for that store: `crates/cli/tests/remote.rs::an_id_is_never_looked_up`
 - `cases stores` lists the account's stores, as text and `--json`, with the account, the token's name, scope and expiry, the account's and the config's default, and `*` on the store in use; `selected.from` is flag, env, config, default-store, account or only, and `selected` is null with no single store: `crates/cli/tests/stores.rs::stores_lists_the_account_s_stores_and_the_one_in_use`, `selected_says_where_the_store_in_use_came_from`, `a_store_s_address_lists_its_server`
-- A token scoped to some stores lists only those, and the token line names its scope: `crates/cli/tests/stores.rs::a_scoped_token_lists_only_its_stores`
+- A token scoped to some stores lists only those, and the token line names its scope: `crates/cli/tests/stores.rs::a_scoped_token_lists_only_its_stores`, `a_token_scoped_to_no_stores_says_so`, `a_scoped_store_the_list_lacks_is_named_by_its_id`
 - `cases stores` with no server exits 1, naming the local file; a refused token exits 1 with the server's message; the token is never printed: `crates/cli/tests/stores.rs::stores_with_no_server_or_a_refused_token_exits_1`
 - Each command acts in one store; a listening `wait` listens in one store: n/a — the listening wait comes with C7; each command resolves one store (`crates/cli/src/store.rs` connect)
 

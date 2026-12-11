@@ -255,7 +255,8 @@ fn a_scoped_token_lists_only_its_stores() {
 /// A token scoped to no stores says so, and lists none.
 #[test]
 fn a_token_scoped_to_no_stores_says_so() {
-    let r = Remote::new(&["me"]);
+    // The answer is the fault's body, so the fake needs no store.
+    let r = Remote::new(&[]);
     r.fake.fault(Fault::Body(
         r#"{"account": {"id": "ac_fake", "handle": "ryan"},
             "token": {"name": "ci", "stores": [], "expires": null},
@@ -269,6 +270,31 @@ fn a_token_scoped_to_no_stores_says_so() {
              token ci (no stores), does not expire\n\
              \n\
              The token opens no stores.\n",
+            r.fake.url()
+        )
+    );
+    assert_eq!(r.whoamis(), 1);
+}
+
+/// A token scoped to a store the account's list lacks names it by its id;
+/// the one store listed is the one in use.
+#[test]
+fn a_scoped_store_the_list_lacks_is_named_by_its_id() {
+    let r = Remote::new(&["me", "team-x"]);
+    let team = &r.ids[1];
+    r.fake.fault(Fault::Body(format!(
+        r#"{{"account": {{"id": "ac_fake", "handle": "ryan"}},
+            "token": {{"name": "ci", "stores": ["st_missing"], "expires": null}},
+            "stores": [{{"id": "{team}", "name": "team-x", "default": false}}]}}"#
+    )));
+    assert_eq!(
+        r.ok(&["stores"]),
+        format!(
+            "account ryan (ac_fake) on {}\n\
+             token ci (st_missing only), does not expire\n\
+             \n\
+             \x20 NAME    ID                   DEFAULT\n\
+             * team-x  {team}\n",
             r.fake.url()
         )
     );
