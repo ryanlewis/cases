@@ -209,9 +209,9 @@ struct Stdin {
     /// In a mutex for the same reason as the pipe's `stdout`.
     written: Mutex<Receiver<io::Result<()>>>,
     /// Set once a write was not done in time, or its answer did not come in
-    /// time. The write's bytes may be in the pipe in part, or the answer may
-    /// come late, so the child cannot take another request: each later
-    /// write fails at once.
+    /// time ([`Pipe::give_up`]). The write's bytes may be in the pipe in
+    /// part, or the answer may come late, so the child cannot take another
+    /// request: each later write fails at once.
     stuck: bool,
 }
 
@@ -380,7 +380,11 @@ impl Pipe {
 
     /// Marks the request on its way as given up on, when its answer did not
     /// come in time, as a write not done in time is: the pipe takes no
-    /// other, and its child is killed at once when it is dropped.
+    /// other, and its child is killed at once when it is dropped. For a
+    /// local child, such as an `exec:` forward's, that keeps a write the
+    /// caller was told timed out from landing afterwards. Over ssh the
+    /// request may be on the far side already, so it may or may not have
+    /// been stored.
     fn give_up(&mut self) {
         if let Some(stdin) = self.stdin.as_mut() {
             stdin.stuck = true;
@@ -442,12 +446,17 @@ impl Pipe {
 impl Pipe {
     /// Sends `request`, as it is, and reads one answer, sent with its
     /// length and a body of at most `limit` bytes, within `timeout`: its
-    /// status and body. The connection stays open after it.
+    /// status and body. The connection stays open after it. With
+    /// `give_up`, an answer that does not come in time gives the request up
+    /// as [`Pipe::give_up`] says; without it, the child keeps its grace when
+    /// the pipe is dropped, for a request that is better late than never,
+    /// such as a hold's release.
     pub(crate) fn exchange(
         &mut self,
         request: &[u8],
         timeout: Duration,
         limit: u64,
+        give_up: bool,
     ) -> Result<(u16, Vec<u8>), ureq::Error> {
         let deadline = Instant::now() + timeout;
         self.write(request.to_vec(), Some(timeout), ureq::Timeout::Global)?;
@@ -468,7 +477,9 @@ impl Pipe {
                     return Err(ureq::Error::Io(error));
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    self.give_up();
+                    if give_up {
+                        self.give_up();
+                    }
                     return Err(ureq::Error::Timeout(ureq::Timeout::Global));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -673,7 +684,11 @@ impl Transport for Pipe {
                     return Err(ureq::Error::Io(error));
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    self.give_up();
+                    // The wait for a 100 Continue ends with the body sent
+                    // all the same, so it gives up nothing.
+                    if timeout.reason != ureq::Timeout::Await100 {
+                        self.give_up();
+                    }
                     return Err(ureq::Error::Timeout(timeout.reason));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -697,7 +712,7 @@ impl Transport for Pipe {
     /// failed is never asked: the HTTP client drops it.
     fn is_open(&mut self) -> bool {
         // Bytes the child sent past its answer close it, as does a write
-        // not done in time.
+        // or an answer not done in time.
         if !self.pending.is_empty() || self.stdin.as_ref().is_none_or(|stdin| stdin.stuck) {
             return false;
         }
@@ -730,7 +745,7 @@ impl Drop for Pipe {
     /// thread holds its stdin, so the child would not see it close, and any
     /// grace is only time in which a request given up on could still land.
     /// So is a child whose answer did not come in time, for the second
-    /// reason.
+    /// reason: a local child, killed, cannot store the request after all.
     fn drop(&mut self) {
         let stuck = self.stdin.as_ref().is_some_and(|stdin| stdin.stuck);
         self.stdin = None;
@@ -787,7 +802,12 @@ mod tests {
         let dial = Arc::new(Dial::new("sleep", "exec:sleep").args(["30"]));
         let inside = (0..3).any(|_| {
             let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
-            let exchanged = pipe.exchange(b"GET / HTTP/1.1\r\n\r\n", Duration::from_millis(50), 10);
+            let exchanged = pipe.exchange(
+                b"GET / HTTP/1.1\r\n\r\n",
+                Duration::from_millis(50),
+                10,
+                true,
+            );
             assert!(
                 matches!(exchanged, Err(ureq::Error::Timeout(_))),
                 "{exchanged:?}"
@@ -1061,7 +1081,7 @@ mod tests {
             matches!(again, Err(ureq::Error::Timeout(ureq::Timeout::Global))),
             "{again:?}"
         );
-        let exchanged = pipe.exchange(b"GET / HTTP/1.1\r\n\r\n", Duration::from_secs(5), 10);
+        let exchanged = pipe.exchange(b"GET / HTTP/1.1\r\n\r\n", Duration::from_secs(5), 10, true);
         assert!(
             matches!(exchanged, Err(ureq::Error::Timeout(_))),
             "{exchanged:?}"
@@ -1083,7 +1103,12 @@ mod tests {
         let dial = Arc::new(Dial::new("sh", "far").args(["-c", "sleep 3"]));
         let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
         let start = Instant::now();
-        let exchanged = pipe.exchange(&vec![b'x'; 200 * 1024], Duration::from_millis(300), 10);
+        let exchanged = pipe.exchange(
+            &vec![b'x'; 200 * 1024],
+            Duration::from_millis(300),
+            10,
+            true,
+        );
         assert!(
             matches!(exchanged, Err(ureq::Error::Timeout(ureq::Timeout::Global))),
             "{exchanged:?}"

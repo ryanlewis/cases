@@ -290,7 +290,7 @@ impl Link {
     /// Renews the lease, within `timeout`: the answer's status and body.
     fn renew(&mut self, timeout: Duration) -> Result<(u16, Vec<u8>), ureq::Error> {
         match self {
-            Link::Pipe { pipe, renew, .. } => pipe.exchange(renew, timeout, RENEW_LIMIT),
+            Link::Pipe { pipe, renew, .. } => pipe.exchange(renew, timeout, RENEW_LIMIT, true),
             Link::Http { client, renew, .. } => client.post_empty(renew, timeout, RENEW_LIMIT),
         }
     }
@@ -301,7 +301,8 @@ impl Link {
             Link::Pipe {
                 mut pipe, release, ..
             } => {
-                let _ = pipe.exchange(&release, timeout, RENEW_LIMIT);
+                // A late answer still lets go: the child keeps its grace.
+                let _ = pipe.exchange(&release, timeout, RENEW_LIMIT, false);
             }
             Link::Http {
                 client, release, ..
