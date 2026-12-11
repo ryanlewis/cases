@@ -146,62 +146,93 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
         None => stored(&server),
     };
     let signin = Signin::new(server.clone()).with_version(VERSION);
-    let (answer, held) = if args.device {
-        (device(&signin, &name, stores.as_deref())?, None)
-    } else {
-        let (answer, held) = loopback(&signin, &name, stores.as_deref(), args.no_browser)?;
-        (answer, Some(held))
-    };
+    let (answer, held) = sign_in(args, &signin, &name, stores.as_deref())?;
     let client = Client::new(server.clone(), answer.token.clone()).with_version(VERSION);
     let whoami = check(&client, &answer)?;
-    let kept = match &file {
-        Some(path) => {
-            write_token(path, &answer.token, args.force).map_err(|error| {
-                discard(
-                    &client,
-                    &answer,
-                    &format!("{} cannot be written: {error}", path.display()),
-                )
-            })?;
-            None
+    if let Some(path) = &file {
+        write_token(path, &answer.token, args.force).map_err(|error| {
+            discard(
+                &client,
+                &answer,
+                &format!("{} cannot be written: {error}", path.display()),
+            )
+        })?;
+        signed_in_page(held, &whoami);
+        print_written(ctx, path, &answer, &whoami)?;
+    } else {
+        let place = keep(&client, &answer, &whoami)?;
+        signed_in_page(held, &whoami);
+        if let Some(old) = old {
+            revoke_old(&server, old, &answer.token);
         }
-        None => Some(keep(&client, &answer, &whoami)?),
-    };
+        print_signed_in(ctx, &server, &place, &answer, &whoami)?;
+    }
+    notes(&server, &ctx.config, file.is_none());
+    Ok(())
+}
+
+/// Signs in by the device flow with `--device`, else in the browser, which
+/// is held for the page that says how it ended.
+fn sign_in(
+    args: &Args,
+    signin: &Signin,
+    name: &str,
+    stores: Option<&[String]>,
+) -> Result<(TokenAnswer, Option<Held>), Error> {
+    if args.device {
+        return Ok((device(signin, name, stores)?, None));
+    }
+    let (answer, held) = loopback(signin, name, stores, args.no_browser)?;
+    Ok((answer, Some(held)))
+}
+
+/// Tells the browser held for a sign-in, if any, that it is signed in.
+fn signed_in_page(held: Option<Held>, whoami: &Whoami) {
     if let Some(held) = held {
         held.finish(Page::SignedIn(whoami.account.handle.clone()));
     }
-    let scope = scope_text(&answer, &whoami);
-    match (&file, kept) {
-        (Some(path), _) => {
-            let path_text = path.display().to_string();
-            let quoted = serde_json::to_string(&path_text).unwrap_or_default();
-            writeln!(
-                ctx.out,
-                "Wrote a token for {} ({}) to {path_text}.\nToken {:?}, for {scope}.\nUse it with \
-                 token-file = {quoted}, or {}.",
-                whoami.account.handle,
-                whoami.account.id,
-                answer.name,
-                config::TOKEN_FILE_ENV
-            )?;
-        }
-        (None, Some(place)) => {
-            if let Some(old) = old {
-                revoke_old(&server, old, &answer.token);
-            }
-            writeln!(
-                ctx.out,
-                "Signed in to {server} as {} ({}).\nToken {:?}, for {scope}, kept in {place}.\n\
-                 Stores: {}.",
-                whoami.account.handle,
-                whoami.account.id,
-                answer.name,
-                stores_text(&whoami)
-            )?;
-        }
-        (None, None) => {}
-    }
-    notes(&server, &ctx.config, file.is_none());
+}
+
+/// What `login --file` prints once the token is written to `path`.
+fn print_written(
+    ctx: &mut Ctx,
+    path: &Path,
+    answer: &TokenAnswer,
+    whoami: &Whoami,
+) -> Result<(), Error> {
+    let scope = scope_text(answer, whoami);
+    let path_text = path.display().to_string();
+    let quoted = serde_json::to_string(&path_text).unwrap_or_default();
+    writeln!(
+        ctx.out,
+        "Wrote a token for {} ({}) to {path_text}.\nToken {:?}, for {scope}.\nUse it with \
+         token-file = {quoted}, or {}.",
+        whoami.account.handle,
+        whoami.account.id,
+        answer.name,
+        config::TOKEN_FILE_ENV
+    )?;
+    Ok(())
+}
+
+/// What `login` prints once the token is kept in `place`.
+fn print_signed_in(
+    ctx: &mut Ctx,
+    server: &Server,
+    place: &Place,
+    answer: &TokenAnswer,
+    whoami: &Whoami,
+) -> Result<(), Error> {
+    let scope = scope_text(answer, whoami);
+    writeln!(
+        ctx.out,
+        "Signed in to {server} as {} ({}).\nToken {:?}, for {scope}, kept in {place}.\n\
+         Stores: {}.",
+        whoami.account.handle,
+        whoami.account.id,
+        answer.name,
+        stores_text(whoami)
+    )?;
     Ok(())
 }
 
