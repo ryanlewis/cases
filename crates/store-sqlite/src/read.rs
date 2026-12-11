@@ -290,7 +290,7 @@ mod tests {
     use cases_core::{Case, Category, Changes, Store, StoreError, Version};
 
     use crate::key::RowId;
-    use crate::testing::{count, create, event, note, scratch, sql};
+    use crate::testing::{count, create, event, not_utf8, note, scratch, sql};
     use crate::{Error, Key, Writer};
 
     #[test]
@@ -639,13 +639,7 @@ mod tests {
         let (_dir, db) = scratch();
         let key = create(&db);
         note(&db, key);
-        // The bytes of `{"body":"<ff>"}`.
-        sql(&db)
-            .execute(
-                "UPDATE events SET data = x'7b22626f6479223a22ff227d' WHERE case_key = ?1 AND seq = 2",
-                [key.sql()],
-            )
-            .unwrap();
+        not_utf8(&db, key, "data");
         let rows = db.rows(&key).unwrap().unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(
@@ -657,6 +651,49 @@ mod tests {
         assert_eq!(case.revision(), 2);
     }
 
+    /// `rows_since` reads data that is not UTF-8 as `rows` does, with
+    /// U+FFFD, whether it gives every case or those changed since a version.
+    #[test]
+    fn rows_since_reads_data_that_is_not_utf8_with_the_replacement_character() {
+        let (_dir, db) = scratch();
+        let key = create(&db);
+        let then = db.version().unwrap();
+        note(&db, key);
+        not_utf8(&db, key, "data");
+        for since in [None, Some(&then)] {
+            let changes = db.rows_since(since).unwrap();
+            match (&changes, since) {
+                (Changes::All { .. }, None) | (Changes::Since { .. }, Some(_)) => {}
+                _ => panic!("{since:?}: {changes:?}"),
+            }
+            let cases = changes.cases();
+            assert_eq!(cases.len(), 1, "{since:?}");
+            let (got, rows) = &cases[0];
+            assert_eq!(*got, key);
+            assert_eq!(rows[1].data, "{\"body\":\"\u{fffd}\"}", "{since:?}");
+        }
+    }
+
+    /// `rows_since` fails on an `author` or `event` that is not UTF-8, as
+    /// `rows` and `list` do, whether it gives every case or those changed.
+    #[test]
+    fn rows_since_fails_on_an_author_or_event_that_is_not_utf8() {
+        for column in ["author", "event"] {
+            let (_dir, db) = scratch();
+            let key = create(&db);
+            let then = db.version().unwrap();
+            note(&db, key);
+            not_utf8(&db, key, column);
+            for since in [None, Some(&then)] {
+                let read = db.rows_since(since);
+                assert!(
+                    matches!(read, Err(Error::Sqlite(_))),
+                    "{column}, {since:?}: {read:?}"
+                );
+            }
+        }
+    }
+
     /// Unlike `data`, an `author` or `event` that is not UTF-8, which only
     /// another writer can store, is not read lossily: it fails the read of
     /// its case, and of the whole list.
@@ -666,15 +703,7 @@ mod tests {
             let (_dir, db) = scratch();
             let key = create(&db);
             note(&db, key);
-            sql(&db)
-                .execute(
-                    &format!(
-                        "UPDATE events SET {column} = CAST(x'ff' AS TEXT)
-                         WHERE case_key = ?1 AND seq = 2"
-                    ),
-                    [key.sql()],
-                )
-                .unwrap();
+            not_utf8(&db, key, column);
             let read = db.rows(&key);
             assert!(matches!(read, Err(Error::Sqlite(_))), "{column}: {read:?}");
             let listed = db.list();
