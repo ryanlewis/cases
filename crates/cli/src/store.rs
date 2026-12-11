@@ -801,10 +801,9 @@ mod tests {
             failed("disk full"),
             "the store on ssh://devbox failed: disk full"
         );
-        let silent = RemoteError::Server {
-            status: 500,
-            message: String::new(),
-        };
-        assert_eq!(failed(""), format!("{silent} (the store on ssh://devbox)"));
+        assert_eq!(
+            failed(""),
+            "the server failed (500) (the store on ssh://devbox)"
+        );
     }
 }

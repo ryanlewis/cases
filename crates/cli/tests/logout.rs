@@ -398,17 +398,37 @@ fn status_exits_1_when_the_server_cannot_be_reached() {
     );
 }
 
+/// Makes a directory read-only, as long as it is kept.
+struct ReadOnly<'a>(&'a std::path::Path);
+
+impl<'a> ReadOnly<'a> {
+    fn new(dir: &'a std::path::Path) -> ReadOnly<'a> {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+        ReadOnly(dir)
+    }
+}
+
+impl Drop for ReadOnly<'_> {
+    fn drop(&mut self) {
+        let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o700));
+    }
+}
+
 #[test]
 fn a_kept_list_that_cannot_be_removed_fails_the_logout_after_the_revoke() {
+    // Root removes it whatever the directory's mode.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
     let mut home = Home::new();
     let token = home.mint(None);
     home.keep_login(&token, Some(ACCOUNT));
     assert_eq!(home.run(&["login", "status"]).code, 0);
     let list = home.kept_list();
     let dir = list.parent().unwrap();
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let read_only = ReadOnly::new(dir);
     let out = home.run(&["logout"]);
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    drop(read_only);
     assert_eq!(out.code, 1, "{out:?}");
     assert_eq!(
         out.stderr,
