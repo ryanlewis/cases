@@ -133,11 +133,10 @@ mod tests {
             "+",
             "99999999999999999999999h",
         ] {
-            assert!(parse(text).is_err(), "{text}");
+            assert_eq!(
+                parse(text).unwrap_err(),
+                format!("{text:?} is not a duration, such as 30m, 72h, 1h30m or 7d"),
+            );
         }
-        assert_eq!(
-            parse("soon").unwrap_err(),
-            "\"soon\" is not a duration, such as 30m, 72h, 1h30m or 7d"
-        );
     }
 }
