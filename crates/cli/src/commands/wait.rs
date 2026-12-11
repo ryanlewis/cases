@@ -822,11 +822,15 @@ impl Asked<'_> {
                         // even when the locks lapse before the take below;
                         // still sent, it is owed until that take settles it.
                         drop(writing);
+                        // Held while it names it, so that a signal names it
+                        // once: here, or at the signal, as owed still. The
+                        // signal lets go of the locks before it takes this.
+                        let mut owed = self.far.map(FarLocks::owed);
                         listening.say();
                         if !listening.is_retrying(*key)
-                            && let Some(far) = self.far
+                            && let Some(owed) = &mut owed
                         {
-                            far.owed().forget(*key);
+                            owed.forget(*key);
                         }
                     }
                     if self.mood.linger().is_some()
