@@ -1781,7 +1781,8 @@ impl<'a> Listening<'a> {
             if !self.own_pickup(revision, case) {
                 // Still at the revision it was written at, it may land
                 // yet. Still sent past it, it can land no more, and the
-                // message is as any other.
+                // message is as any other: so an edit settles it, and a
+                // later pickup by this wait's name is not taken for it.
                 if self.pickup_at(revision, case) == Landed::Not {
                     self.retrying.borrow_mut().insert(key, (revision, why));
                 } else if case.state() != State::Sent {
@@ -1873,6 +1874,8 @@ impl<'a> Listening<'a> {
                             return Ok(Some(turn(now)));
                         }
                         Ok(now) if !self.moved_on(key, &now) => {}
+                        // Another row came first, an edit included: the
+                        // earlier pickup can land no more.
                         Ok(_) => {
                             self.retrying.borrow_mut().remove(&key);
                         }
