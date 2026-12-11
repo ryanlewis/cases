@@ -2414,10 +2414,73 @@ fn a_steady_wait_whose_unknown_pickup_lands_while_it_collects_again_does_not_los
         "{status:?}\nstdout: {stdout}\nstderr: {stderr}"
     );
     assert!(
-        stdout.contains(&sent)
-            || stderr.contains(&format!("{sent}: may be picked up, but not printed")),
-        "picked up by this wait, and lost unsaid: {status:?}\nstdout: {stdout}\nstderr: {stderr}"
+        stdout.contains(&sent),
+        "picked up by this wait, and not printed: {status:?}\nstdout: {stdout}\nstderr: {stderr}"
     );
+    assert!(
+        !stderr.contains(&format!("{sent}: may be picked up")),
+        "printed, and named as not: {stderr}"
+    );
+}
+
+/// A steady wait whose pickup got no answer finds the message still sent,
+/// and collects it again; another session then takes it. The pickup can
+/// land no more, so the wait names it as nothing at its end.
+#[test]
+fn a_wait_whose_unknown_pickup_another_session_overtook_does_not_name_it() {
+    let f = Forwarding::new();
+    let sent = message_to_lead(&f, "Rebase");
+    fs::write(f.env.path("spare"), "1").unwrap();
+    fs::write(f.env.path("trip"), "cut 0").unwrap();
+    let mut wait = spawn(
+        f.env
+            .command([
+                "wait",
+                "--pickup",
+                "--worker",
+                "lead",
+                "--by",
+                "lead",
+                "--mood",
+                "steady",
+                "--timeout",
+                "35s",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let guard = Kill(wait.id());
+    let mut lines = Lines::of(wait.stderr.take().unwrap());
+    lines.wait_for("the wait goes on, trying again", Duration::from_secs(40));
+    fs::remove_file(f.env.path("fail")).unwrap();
+    // A second message starts the quiet time again: the read finds the
+    // first still sent, and the wait collects both.
+    let second = message_to_lead(&f, "Second");
+    let runs = f.ssh_runs().len();
+    read_again(&f, runs);
+    f.far(&["pickup", &sent, "--by", "other"]);
+    let waited = wait.wait_with_output().unwrap();
+    guard.reaped();
+    let stdout = String::from_utf8_lossy(&waited.stdout);
+    let stderr = lines.all();
+    assert_eq!(
+        waited.status.code(),
+        Some(0),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        stdout.contains(&second),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stdout.contains(&sent),
+        "stdout: {stdout}\nstderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains(&format!("{sent}: may be picked up")),
+        "stderr: {stderr}"
+    );
+    assert!(picked_up_by(&f, &sent, "other"), "{stderr}");
 }
 
 /// A pickup wait whose pickup got no answer finds the message still sent,

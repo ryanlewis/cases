@@ -802,13 +802,14 @@ impl Asked<'_> {
             // whom it is sent to or who took it, not by the filters.
             if case.kind() == Kind::Message {
                 if let Some(listening) = listening {
-                    if listening.is_unknown(*key) || listening.landed(*key, case) {
+                    if listening.is_unknown(*key) || listening.moved_on(*key, case) {
                         // Its key is owed already, as one that may be picked
                         // up, since the pickup went unknown; the far side's
                         // locks are checked first. Still sent, it stays
                         // owed so until the take again: the pickup may land
-                        // yet, and a later read that finds it landed takes
-                        // it here.
+                        // yet. A later read that finds it moved on settles
+                        // it here: taken when the pickup landed, and owed no
+                        // more otherwise.
                         let writing = self.far.map(FarLocks::write).transpose()?;
                         let turn = listening.recovered(*key, case);
                         if let Some(turn) = turn {
@@ -1688,13 +1689,14 @@ impl<'a> Listening<'a> {
     }
 
     /// Whether an earlier pickup of the message `key` that a read found the
-    /// message still sent after has landed since, as `case` is: this wait's
-    /// own pickup.
-    fn landed(&self, key: Key, case: &Case) -> bool {
+    /// message still sent after is settled, as `case` is: the message has
+    /// moved on from the revision the pickup was written at, by that pickup
+    /// landing or by anything else, after which it can land no more.
+    fn moved_on(&self, key: Key, case: &Case) -> bool {
         self.retrying
             .borrow()
             .get(&key)
-            .is_some_and(|&(revision, _)| self.own_pickup(revision, case))
+            .is_some_and(|&(revision, _)| case.revision() != revision)
     }
 
     /// Whether the outcome of this wait's pickup of the message `key` is
@@ -1710,7 +1712,8 @@ impl<'a> Listening<'a> {
     /// stderr: that is held for [`Listening::say`], which the caller calls
     /// once it has no write under the far side's locks on its way. A pickup
     /// a read found still sent may land later: the read that finds it
-    /// landed gives its turn too.
+    /// landed gives its turn too, and one that finds the message moved on
+    /// otherwise settles it as not this wait's.
     fn recovered(&self, key: Key, case: &Case) -> Option<Turn> {
         let unknown = self.unknown.borrow_mut().remove(&key);
         if let Some((revision, why)) = unknown {
@@ -1722,10 +1725,14 @@ impl<'a> Listening<'a> {
                 }
                 return None;
             }
-        } else if self.landed(key, case) {
-            self.retrying.borrow_mut().remove(&key);
         } else {
-            return None;
+            if !self.moved_on(key, case) {
+                return None;
+            }
+            let (revision, _) = self.retrying.borrow_mut().remove(&key)?;
+            if !self.own_pickup(revision, case) {
+                return None;
+            }
         }
         Some(Turn {
             key,
@@ -1778,19 +1785,19 @@ impl<'a> Listening<'a> {
         let revision = Some(case.revision());
         let taken = write::append(ctx, key, Author::Agent, &record, &writer, revision);
         thread::sleep(WRITE_PAUSE);
-        let turn = |now: Case| Turn {
-            key,
-            case: now,
-            at,
-            fresh: true,
-            taken: true,
+        // Taken, an earlier pickup of it that may land yet is settled.
+        let turn = |now: Case| {
+            self.retrying.borrow_mut().remove(&key);
+            Turn {
+                key,
+                case: now,
+                at,
+                fresh: true,
+                taken: true,
+            }
         };
         match taken {
-            Ok(after) => {
-                // An earlier pickup can land no more: it would be stale.
-                self.retrying.borrow_mut().remove(&key);
-                Ok(Some(turn(after)))
-            }
+            Ok(after) => Ok(Some(turn(after))),
             Err(error) if matches!(error.status(), Status::Stale | Status::Transition) => {
                 // Refused because the earlier pickup, of unknown outcome,
                 // landed after a read found the message still sent.
@@ -2282,6 +2289,13 @@ mod tests {
         assert!(!listening.is_retrying(key));
         // Nor is a key it no longer waits on found again.
         assert!(listening.recovered(key, &mine).is_none());
+        // Still sent, and then taken by another: settled, not its own.
+        unknown(1);
+        assert!(listening.recovered(key, &message_to_w9()).is_none());
+        let mut theirs = message_to_w9();
+        write(&mut theirs, Author::Agent, &pickup_by("w8"));
+        assert!(listening.recovered(key, &theirs).is_none());
+        assert!(!listening.is_retrying(key));
     }
 
     /// A failure of a forwarded store.
