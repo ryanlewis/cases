@@ -161,55 +161,70 @@ pub(crate) async fn write(
     let Ok(Path((id, write))) = path else {
         return Err(Refusal::no_case());
     };
-    let write = match write.as_str() {
-        "answer" => Write::Answer,
-        "park" => Write::Park,
-        "resume" => Write::Resume,
-        "withdraw" => Write::Withdraw,
-        "amend" => Write::Amend,
-        _ => return Err(Refusal::request(StatusCode::NOT_FOUND, "no such path")),
-    };
+    let write = Write::named(&write)
+        .ok_or_else(|| Refusal::request(StatusCode::NOT_FOUND, "no such path"))?;
     let key = id.parse::<Key>().map_err(|_| Refusal::no_case())?;
-    app::blocking(&app, move |app| match app.db.rows(&key) {
-        Ok(Some(_)) => Ok(()),
-        Ok(None) | Err(cases_store_sqlite::Error::Missing { .. }) => Err(Refusal::no_case()),
-        Err(error) => Err(Refusal::store(error)),
-    })
-    .await?;
+    app::blocking(&app, move |app| has_case(app, key)).await?;
     if !is_json(&headers) {
         return Err(Refusal::bad("a write's body must be application/json"));
     }
     let bytes = read_body(body, app.timeouts.read).await?;
-    app::blocking(&app, move |app| {
-        let (revision, append) = request(write, &bytes)?;
-        let Some(revision) = revision else {
-            return Err(refused(
-                app,
-                key,
-                Category::Stale,
-                "the write has no revision",
-            ));
-        };
-        match app.db.append(&key, &append, &app.writer, Some(revision)) {
-            // The write is made, so it is a 200 even when the actors cannot
-            // be read now: they are then shown by their ids alone.
-            Ok(case) => {
-                let actors = Actors::read(&app.db).unwrap_or_default();
-                Ok(app::json(
-                    StatusCode::OK,
-                    shown_with(app, key, &case, &actors)?,
-                ))
-            }
-            Err(StoreError::Refused(error)) => {
-                Err(refused(app, key, error.category(), &error.to_string()))
-            }
-            Err(
-                StoreError::NoCase | StoreError::Store(cases_store_sqlite::Error::Missing { .. }),
-            ) => Err(Refusal::no_case()),
-            Err(error) => Err(Refusal::store(error)),
+    app::blocking(&app, move |app| make_write(app, key, write, &bytes)).await
+}
+
+impl Write {
+    /// The write of the path's `{write}`, if the API has it.
+    fn named(name: &str) -> Option<Write> {
+        Some(match name {
+            "answer" => Write::Answer,
+            "park" => Write::Park,
+            "resume" => Write::Resume,
+            "withdraw" => Write::Withdraw,
+            "amend" => Write::Amend,
+            _ => return None,
+        })
+    }
+}
+
+/// A write's first check: the store has the case (404).
+fn has_case(app: &App, key: Key) -> Result<(), Refusal> {
+    match app.db.rows(&key) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) | Err(cases_store_sqlite::Error::Missing { .. }) => Err(Refusal::no_case()),
+        Err(error) => Err(Refusal::store(error)),
+    }
+}
+
+/// Makes `write` with the body `bytes` on the case `key`, at the body's
+/// revision, and gives the case as it is then.
+fn make_write(app: &App, key: Key, write: Write, bytes: &[u8]) -> Result<Response, Refusal> {
+    let (revision, append) = request(write, bytes)?;
+    let Some(revision) = revision else {
+        return Err(refused(
+            app,
+            key,
+            Category::Stale,
+            "the write has no revision",
+        ));
+    };
+    match app.db.append(&key, &append, &app.writer, Some(revision)) {
+        // The write is made, so it is a 200 even when the actors cannot
+        // be read now: they are then shown by their ids alone.
+        Ok(case) => {
+            let actors = Actors::read(&app.db).unwrap_or_default();
+            Ok(app::json(
+                StatusCode::OK,
+                shown_with(app, key, &case, &actors)?,
+            ))
         }
-    })
-    .await
+        Err(StoreError::Refused(error)) => {
+            Err(refused(app, key, error.category(), &error.to_string()))
+        }
+        Err(StoreError::NoCase | StoreError::Store(cases_store_sqlite::Error::Missing { .. })) => {
+            Err(Refusal::no_case())
+        }
+        Err(error) => Err(Refusal::store(error)),
+    }
 }
 
 /// `POST /v1/cases`: the human sends a message (IN-13): the body is its open
