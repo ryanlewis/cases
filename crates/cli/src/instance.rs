@@ -72,14 +72,14 @@ const DIAL_TIMEOUT: Duration = Duration::from_millis(500);
 ///
 /// # Errors
 ///
-/// When neither an absolute `$XDG_STATE_HOME` nor `$HOME` is set.
+/// When neither `$XDG_STATE_HOME` nor `$HOME` is set to an absolute path.
 pub(crate) fn dir() -> Result<PathBuf, Error> {
     crate::config::base_dir("XDG_STATE_HOME", &[".local", "state"])
         .map(|base| base.join("cases"))
         .ok_or_else(|| {
             Error::new(
-                "cannot find the state directory: neither an absolute $XDG_STATE_HOME nor $HOME \
-                 is set",
+                "cannot find the state directory: neither $XDG_STATE_HOME nor $HOME is set to \
+                 an absolute path",
             )
         })
 }
