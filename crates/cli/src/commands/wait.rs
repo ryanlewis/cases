@@ -1456,10 +1456,14 @@ struct Listening<'a> {
 
 impl Drop for Listening<'_> {
     fn drop(&mut self) {
+        // Held while it names them, so that a signal names each once: here,
+        // or at the signal, as owed still. The signal lets go of the locks
+        // before it takes this.
+        let mut owed = self.far.map(FarLocks::owed);
         for (key, (_, why)) in self.unknown.borrow().iter() {
             warn_unsettled(*key, why);
-            if let Some(far) = self.far {
-                far.owed().forget(*key);
+            if let Some(owed) = &mut owed {
+                owed.forget(*key);
             }
         }
     }
