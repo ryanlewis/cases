@@ -12,9 +12,9 @@
 //! `CASES_TOKEN`, a token file the config names, or the config. It never
 //! prints a token.
 //!
-//! With no stored login, it removes the account's kept list of stores
+//! With no stored login, it removes a kept list of stores for the server
 //! that an earlier logout could not, unless commands use another token for
-//! the server, whose list it may be.
+//! the server, whose list it may be, or, on macOS, the keychain is off.
 
 use std::fs;
 use std::io::{self, Read as _, Write as _};
@@ -76,13 +76,17 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
 fn stored(server: &Server, forget: bool, ctx: &mut Ctx) -> Result<(), Error> {
     let Some(login) = credentials::read(server)? else {
         let other = other_token(server, &ctx.config);
-        // A list a logout could not remove, once it had forgotten the login.
-        // While commands use another token, the list may be that token's.
-        if other.is_none() && store::forget_list(server)? {
+        // A kept list with no login, as a logout that could not remove it
+        // leaves. While commands use another token, the list may be that
+        // token's; and on macOS with the keychain off, a login kept there
+        // looks absent. A login made meanwhile may have just written the
+        // list: it is a cache, which the next command reads again.
+        let keychain_hidden = cfg!(target_os = "macos") && !credentials::keychain_on();
+        if other.is_none() && !keychain_hidden && store::forget_list(server)? {
             writeln!(
                 ctx.out,
-                "Not signed in to {server}: removed the account's kept list of stores, which an \
-                 earlier logout left."
+                "Not signed in to {server}: removed a kept list of stores with no stored login; \
+                 any token that read it is not revoked."
             )?;
             return Ok(());
         }
@@ -133,9 +137,16 @@ fn stored(server: &Server, forget: bool, ctx: &mut Ctx) -> Result<(), Error> {
 
 /// Forgets `login`: the keychain's item and the file's entry, and the kept
 /// list of stores when it was read with its token.
+/// A list that cannot be removed is warned about: the login is forgotten
+/// all the same, and the next logout removes the list.
 fn forget_login(server: &Server, login: &Login) -> Result<(), Error> {
     credentials::remove(server)?;
-    store::forget_account(server, &login.token)?;
+    if let Err(error) = store::forget_account(server, &login.token) {
+        ctx::warn(format_args!(
+            "signed out; the kept list of stores remains ({error}), and the next cases logout \
+             removes it"
+        ));
+    }
     Ok(())
 }
 
@@ -160,7 +171,9 @@ fn file(server: &Server, path: &Path, forget: bool, ctx: &mut Ctx) -> Result<(),
         })?;
         remove(&path)?;
         // A kept list read with this token is no use now.
-        let _ = store::forget_account(server, &token);
+        if let Err(error) = store::forget_account(server, &token) {
+            ctx::warn(format_args!("the kept list of stores remains ({error})"));
+        }
         match revoked {
             Revoked::Now(Some(handle)) => writeln!(
                 ctx.out,

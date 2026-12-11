@@ -414,13 +414,17 @@ impl Drop for ReadOnly<'_> {
     }
 }
 
+/// A kept list that cannot be removed does not hold the logout up: the
+/// token is revoked and forgotten, the list warned about, and the next
+/// logout removes it.
 #[test]
-fn a_kept_list_that_cannot_be_removed_fails_the_logout_after_the_revoke() {
+fn a_kept_list_that_cannot_be_removed_is_removed_by_the_next_logout() {
     // Root removes it whatever the directory's mode.
     if rustix::process::geteuid().is_root() {
         return;
     }
     let mut home = Home::new();
+    let url = home.fake.url();
     let token = home.mint(None);
     home.keep_login(&token, Some(ACCOUNT));
     assert_eq!(home.run(&["login", "status"]).code, 0);
@@ -429,17 +433,24 @@ fn a_kept_list_that_cannot_be_removed_fails_the_logout_after_the_revoke() {
     let read_only = ReadOnly::new(dir);
     let out = home.run(&["logout"]);
     drop(read_only);
-    assert_eq!(out.code, 1, "{out:?}");
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, format!("Signed out of {url} (ryan).\n"));
     assert_eq!(
         out.stderr,
         format!(
-            "Error: the account's list of stores, {}, cannot be removed: Permission denied (os error 13)\n",
+            "warning: signed out; the kept list of stores remains (the account's list of \
+             stores, {}, cannot be removed: Permission denied (os error 13)), and the next cases \
+             logout removes it\n",
             list.display()
         )
     );
     assert!(home.revoked(&token));
     assert!(!home.logged_in());
     assert!(list.exists());
+
+    let out = home.run(&["logout"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(!list.exists());
 }
 
 #[test]
@@ -623,34 +634,55 @@ fn forget_forgets_the_login_and_the_list_with_no_request() {
 }
 
 /// A kept list with no stored login, as a logout that could not remove
-/// the list leaves it, is removed by the next logout; but not while
-/// commands use another token for the server, whose list it may be.
+/// it leaves, is removed by the next logout, `--forget` too; but not while
+/// commands use another token for the server, whose list it may be, nor
+/// when it is another server's on the same host.
 #[test]
-fn logout_removes_a_list_an_earlier_logout_left() {
+fn logout_removes_a_kept_list_with_no_stored_login() {
     let mut home = Home::new();
     let url = home.fake.url();
-    let token = home.mint(None);
-    home.keep_login(&token, Some(ACCOUNT));
-    assert_eq!(home.run(&["login", "status"]).code, 0);
-    fs::remove_file(home.credentials()).unwrap();
-    assert!(home.kept_list().exists());
+    let removed = format!(
+        "Not signed in to {url}: removed a kept list of stores with no stored login; any token \
+         that read it is not revoked.\n"
+    );
+    let not_signed_in = format!("Error: not signed in to {url}: there is no stored login\n");
+    let leave = |home: &mut Home| {
+        let token = home.mint(None);
+        home.keep_login(&token, Some(ACCOUNT));
+        assert_eq!(home.run(&["login", "status"]).code, 0);
+        fs::remove_file(home.credentials()).unwrap();
+        assert!(home.kept_list().exists());
+    };
+    leave(&mut home);
 
+    // While commands use CASES_TOKEN or a token file: left.
     home.env.set("CASES_TOKEN", TOKEN);
     let out = home.run(&["logout"]);
     assert_eq!(out.code, 1, "{out:?}");
     assert!(home.kept_list().exists());
     home.env.unset("CASES_TOKEN");
+    let file = home.token_file("agent.token", TOKEN);
+    home.env
+        .config(&format!("token-file = \"{}\"\n", file.display()));
+    let out = home.run(&["logout"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(home.kept_list().exists());
+    home.env.config("");
+
+    // Another server on the same host and port: left.
+    let https = url.replacen("http://", "https://", 1);
+    let out = home.run(&["logout", &https]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert_eq!(
+        out.stderr,
+        format!("Error: not signed in to {https}: there is no stored login\n")
+    );
+    assert!(home.kept_list().exists());
 
     let before = home.fake.requests().len();
     let out = home.run(&["logout"]);
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(
-        out.stdout,
-        format!(
-            "Not signed in to {url}: removed the account's kept list of stores, which an \
-             earlier logout left.\n"
-        )
-    );
+    assert_eq!(out.stdout, removed);
     assert_eq!(out.stderr, "");
     assert!(!home.kept_list().exists());
     assert_eq!(home.fake.requests().len(), before);
@@ -658,10 +690,14 @@ fn logout_removes_a_list_an_earlier_logout_left() {
     // Nothing left: as before.
     let out = home.run(&["logout"]);
     assert_eq!(out.code, 1, "{out:?}");
-    assert_eq!(
-        out.stderr,
-        format!("Error: not signed in to {url}: there is no stored login\n")
-    );
+    assert_eq!(out.stderr, not_signed_in);
+
+    // --forget removes it too.
+    leave(&mut home);
+    let out = home.run(&["logout", "--forget"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, removed);
+    assert!(!home.kept_list().exists());
 }
 
 #[test]
