@@ -476,10 +476,9 @@ impl Pipe {
     /// a local child, such as an `exec:` forward's, that keeps a write the
     /// caller was told failed from landing afterwards; over ssh the request
     /// may be on the far side already, so it may or may not have been
-    /// stored. Without
-    /// it, the child keeps its grace when the pipe is dropped, for a request
-    /// that is better late than never if the child finishes within it, such
-    /// as a hold's release.
+    /// stored. Without it, the child keeps its grace when the pipe is
+    /// dropped, for a request that is better late than never if the child
+    /// finishes within it, such as a hold's release.
     pub(crate) fn exchange(
         &mut self,
         request: &[u8],
@@ -782,9 +781,9 @@ impl Drop for Pipe {
     /// the wait for it, for the second reason: a local child, killed,
     /// cannot store the request after all. A patient exchange's child
     /// keeps its grace. The HTTP client says an answer was read to its end
-    /// only as it keeps the pipe for another request: a pipe it drops
-    /// after an answer, such as one the child sent more than, or closed
-    /// after, has its child killed at once too.
+    /// only as it asks whether it can keep the pipe for another request: a
+    /// pipe it drops after an answer without asking, as it can when the
+    /// answer said to close, has its child killed at once too.
     fn drop(&mut self) {
         let stuck = self.stdin.as_ref().is_some_and(|stdin| stdin.stuck);
         let at_once = match self.answer {
