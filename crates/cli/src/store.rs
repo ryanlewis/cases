@@ -772,4 +772,38 @@ mod tests {
         );
         assert!(!failure.is_transient() && !failure.no_answer());
     }
+
+    #[test]
+    fn a_store_the_far_side_has_not_made_says_opening_a_case_makes_it() {
+        let failure = Failure::Forward {
+            error: RemoteError::Missing,
+            forward: "ssh://devbox".into(),
+        };
+        assert_eq!(
+            failure.to_string(),
+            "the store on ssh://devbox is not made yet: opening a case makes it"
+        );
+    }
+
+    #[test]
+    fn a_far_side_s_failure_gives_what_it_said_or_its_status() {
+        let failed = |message: &str| {
+            Failure::Forward {
+                error: RemoteError::Server {
+                    status: 500,
+                    message: message.into(),
+                },
+                forward: "ssh://devbox".into(),
+            }
+            .to_string()
+        };
+        assert_eq!(
+            failed("disk full"),
+            "the store on ssh://devbox failed: disk full"
+        );
+        assert_eq!(
+            failed(""),
+            "the server failed (500) (the store on ssh://devbox)"
+        );
+    }
 }
