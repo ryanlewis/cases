@@ -583,7 +583,7 @@ fn read_stdout(stdout: &mut impl Read, send: &Sender<io::Result<Vec<u8>>>) {
 }
 
 /// Keeps the last [`STDERR_KEPT`] bytes the child's `stderr` gives in
-/// `kept`, until it ends.
+/// `kept`, until it ends or a read fails other than by being interrupted.
 fn keep_stderr(stderr: &mut impl Read, kept: &Mutex<Vec<u8>>) {
     let mut buf = [0; 1024];
     loop {
@@ -933,6 +933,29 @@ mod tests {
         drop(got);
         read_stdout(&mut stdout, &send);
         assert_eq!(stdout.0.len(), 1);
+    }
+
+    #[test]
+    fn only_the_last_of_stderr_is_kept() {
+        let kept = Mutex::new(Vec::new());
+        let mut stderr = Script(
+            [
+                Ok(&[b'a'; 1000][..]),
+                Ok(&[b'b'; 1000][..]),
+                Ok(&[b'c'; 1000][..]),
+                Ok(&[b'd'; 1000][..]),
+                Ok(&[b'e'; 1000][..]),
+            ]
+            .into(),
+        );
+        keep_stderr(&mut stderr, &kept);
+        let kept = kept.into_inner().unwrap();
+        assert_eq!(kept.len(), STDERR_KEPT);
+        let mut last = vec![b'a'; STDERR_KEPT - 4000];
+        for b in [b'b', b'c', b'd', b'e'] {
+            last.extend([b; 1000]);
+        }
+        assert_eq!(kept, last);
     }
 
     #[test]
