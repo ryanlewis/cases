@@ -802,7 +802,7 @@ impl Asked<'_> {
             // whom it is sent to or who took it, not by the filters.
             if case.kind() == Kind::Message {
                 if let Some(listening) = listening {
-                    if listening.is_unknown(*key) || listening.is_retrying(*key) {
+                    if listening.is_unknown(*key) || listening.landed(*key, case) {
                         // Its key is owed already, as one that may be picked
                         // up, since the pickup went unknown; the far side's
                         // locks are checked first. Still sent, it stays
@@ -1692,6 +1692,16 @@ impl<'a> Listening<'a> {
         self.retrying.borrow().contains_key(&key)
     }
 
+    /// Whether an earlier pickup of the message `key` that a read found the
+    /// message still sent after has landed since, as `case` is: this wait's
+    /// own pickup.
+    fn landed(&self, key: Key, case: &Case) -> bool {
+        self.retrying
+            .borrow()
+            .get(&key)
+            .is_some_and(|&(revision, _)| self.own_pickup(revision, case))
+    }
+
     /// Whether the outcome of this wait's pickup of the message `key` is
     /// still unknown.
     fn is_unknown(&self, key: Key) -> bool {
@@ -1717,12 +1727,10 @@ impl<'a> Listening<'a> {
                 }
                 return None;
             }
-        } else {
-            let revision = self.retrying.borrow().get(&key)?.0;
-            if !self.own_pickup(revision, case) {
-                return None;
-            }
+        } else if self.landed(key, case) {
             self.retrying.borrow_mut().remove(&key);
+        } else {
+            return None;
         }
         Some(Turn {
             key,
