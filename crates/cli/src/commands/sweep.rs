@@ -8,7 +8,7 @@ use std::io::Write as _;
 use std::thread;
 use std::time::Duration;
 
-use cases_core::{Author, Case, Record, State, Withdraw};
+use cases_core::{Author, Case, Record, State, Time, Withdraw};
 use cases_store_sqlite::{Key, Writer};
 
 use crate::briefings;
@@ -86,11 +86,28 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
     if args.stale_briefings {
         return stale_briefings(args, ctx);
     }
+    let (sweep, left_with_agent) = to_sweep(args, ctx)?;
+    if !args.yes {
+        return preview(&sweep, left_with_agent, ctx);
+    }
+
+    let writer = ctx.human(args.as_.as_deref());
+    let read: Vec<(Key, u64)> = sweep
+        .iter()
+        .map(|(key, case)| (*key, case.revision()))
+        .collect();
+    let written = withdraw_each(ctx, &read, &args.reason, &writer);
+    report(ctx, written, "withdrawn")
+}
+
+/// The cases that match to withdraw, and how many of those left are with
+/// an agent. Prints each case that matches and is left.
+fn to_sweep(args: &Args, ctx: &mut Ctx) -> Result<(Vec<(Key, Case)>, u64), Error> {
     let now = output::now()?;
     let mut sweep = Vec::new();
     let mut left_with_agent = 0u64;
     for (key, case) in ctx.cases()? {
-        if !args.filter.matches(&case) || !older_than(&case, args.older_than, now) {
+        if !matches(args, &case, now) {
             continue;
         }
         match case.state() {
@@ -105,45 +122,45 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
             _ => {}
         }
     }
+    Ok((sweep, left_with_agent))
+}
 
-    if !args.yes {
-        for (key, case) in &sweep {
-            // A case an agent has says so, and who picked it up, which may be
-            // another session than the worker that opened it: withdrawing it
-            // may cut off work.
-            match case.state() {
-                State::Open => writeln!(ctx.out, "{key} would be withdrawn: {}", case.title())?,
-                state => writeln!(
-                    ctx.out,
-                    "{key} {state}{}, would be withdrawn: {}",
-                    pickup_by(case),
-                    case.title()
-                )?,
-            }
+/// Whether `case` matches the filter and is older than `--older-than`.
+fn matches(args: &Args, case: &Case, now: Time) -> bool {
+    args.filter.matches(case) && older_than(case, args.older_than, now)
+}
+
+/// Without `--yes`: prints each case sweep would withdraw, how to, and
+/// that `--in-flight` takes the cases with an agent it left.
+fn preview(sweep: &[(Key, Case)], left_with_agent: u64, ctx: &mut Ctx) -> Result<(), Error> {
+    for (key, case) in sweep {
+        // A case an agent has says so, and who picked it up, which may be
+        // another session than the worker that opened it: withdrawing it
+        // may cut off work.
+        match case.state() {
+            State::Open => writeln!(ctx.out, "{key} would be withdrawn: {}", case.title())?,
+            state => writeln!(
+                ctx.out,
+                "{key} {state}{}, would be withdrawn: {}",
+                pickup_by(case),
+                case.title()
+            )?,
         }
-        if !sweep.is_empty() {
-            eprintln!(
-                "{} would be withdrawn. Pass --yes to withdraw them.",
-                output::plural(sweep.len() as u64, "case")
-            );
-        }
-        if left_with_agent > 0 {
-            let was = if left_with_agent == 1 { "was" } else { "were" };
-            eprintln!(
-                "{} with an agent {was} left; --in-flight withdraws them too.",
-                output::plural(left_with_agent, "case")
-            );
-        }
-        return Ok(());
     }
-
-    let writer = ctx.human(args.as_.as_deref());
-    let read: Vec<(Key, u64)> = sweep
-        .iter()
-        .map(|(key, case)| (*key, case.revision()))
-        .collect();
-    let written = withdraw_each(ctx, &read, &args.reason, &writer);
-    report(ctx, written, "withdrawn")
+    if !sweep.is_empty() {
+        eprintln!(
+            "{} would be withdrawn. Pass --yes to withdraw them.",
+            output::plural(sweep.len() as u64, "case")
+        );
+    }
+    if left_with_agent > 0 {
+        let was = if left_with_agent == 1 { "was" } else { "were" };
+        eprintln!(
+            "{} with an agent {was} left; --in-flight withdraws them too.",
+            output::plural(left_with_agent, "case")
+        );
+    }
+    Ok(())
 }
 
 /// Prints the state of each case written, and fails naming the cases that
