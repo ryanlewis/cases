@@ -190,7 +190,7 @@ mod tests {
                     [key.sql()],
                 )
                 .unwrap();
-            let poll = poller.poll().map(|cases| cases.len());
+            let poll = poller.poll().map(Cases::len);
             assert!(matches!(poll, Err(Error::Sqlite(_))), "{column}: {poll:?}");
         }
     }
