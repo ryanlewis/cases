@@ -145,6 +145,20 @@ enum Write {
     Amend,
 }
 
+impl Write {
+    /// The write of the path's `{write}`, if the API has it.
+    fn named(name: &str) -> Option<Write> {
+        Some(match name {
+            "answer" => Write::Answer,
+            "park" => Write::Park,
+            "resume" => Write::Resume,
+            "withdraw" => Write::Withdraw,
+            "amend" => Write::Amend,
+            _ => return None,
+        })
+    }
+}
+
 /// `POST /v1/cases/{id}/{write}`: makes a write, checked in the order
 /// spec/api.md gives: the case exists (404), the body is the JSON the route
 /// takes (400), its revision is the case's (409), then what the core checks
@@ -172,21 +186,7 @@ pub(crate) async fn write(
     app::blocking(&app, move |app| make_write(app, key, write, &bytes)).await
 }
 
-impl Write {
-    /// The write of the path's `{write}`, if the API has it.
-    fn named(name: &str) -> Option<Write> {
-        Some(match name {
-            "answer" => Write::Answer,
-            "park" => Write::Park,
-            "resume" => Write::Resume,
-            "withdraw" => Write::Withdraw,
-            "amend" => Write::Amend,
-            _ => return None,
-        })
-    }
-}
-
-/// A write's first check: the store has the case (404).
+/// The check that the store has the case (404).
 fn has_case(app: &App, key: Key) -> Result<(), Refusal> {
     match app.db.rows(&key) {
         Ok(Some(_)) => Ok(()),
