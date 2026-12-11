@@ -1149,3 +1149,24 @@ fn a_hold_with_no_answer_says_why() {
         start.elapsed()
     );
 }
+
+/// A write whose answer does not come in time is given up on: its child is
+/// killed at once, so the far side cannot apply it afterwards, as it could
+/// in the grace a child that closes on its own is given.
+#[test]
+fn a_write_whose_answer_timed_out_does_not_land_later() {
+    let mut limits = quick();
+    limits.request = Duration::from_millis(50);
+    let (dir, store) = over(
+        "read -r line; sleep 0.15; : > \"$LOG.landed\"; cat >/dev/null",
+        &[],
+        limits,
+    );
+    let written = store.create(&open(), &Writer::new(None));
+    assert!(
+        matches!(written, Err(StoreError::Store(Error::Transport { .. }))),
+        "{written:?}"
+    );
+    thread::sleep(Duration::from_millis(400));
+    assert!(!dir.path().join("log.landed").exists());
+}
