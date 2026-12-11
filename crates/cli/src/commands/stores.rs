@@ -173,7 +173,38 @@ fn text(
     file: Option<PathBuf>,
 ) -> String {
     let token = &whoami.token;
-    let scope = match &token.stores {
+    let mut lines = vec![
+        format!(
+            "account {} ({}) on {server}",
+            whoami.account.handle, whoami.account.id
+        ),
+        format!(
+            "token {} ({}), {}",
+            token.name,
+            scope(whoami),
+            expires(token.expires.as_deref())
+        ),
+        String::new(),
+    ];
+    if whoami.stores.is_empty() {
+        lines.push("The token opens no stores.".to_owned());
+    } else {
+        lines.extend(table(&whoami.stores, selected, default_store));
+    }
+    if let Some(file) = file {
+        lines.push(String::new());
+        lines.push(format!(
+            "The store is the file {}, which wins over the server {server}.",
+            file.display()
+        ));
+    }
+    lines.join("\n") + "\n"
+}
+
+/// The stores the token opens, for people: all, none, or their names,
+/// each by its id when the account's list does not have it.
+fn scope(whoami: &Whoami) -> String {
+    match &whoami.token.stores {
         None => "all stores".to_owned(),
         Some(ids) if ids.is_empty() => "no stores".to_owned(),
         Some(ids) => {
@@ -189,61 +220,57 @@ fn text(
                 .collect();
             format!("{} only", names.join(", "))
         }
-    };
-    let expires = match &token.expires {
+    }
+}
+
+/// When the token expires, by its date, if it does.
+fn expires(time: Option<&str>) -> String {
+    match time {
         Some(time) => format!("expires {}", time.split('T').next().unwrap_or(time)),
         None => "does not expire".to_owned(),
-    };
-    let mut lines = vec![
-        format!(
-            "account {} ({}) on {server}",
-            whoami.account.handle, whoami.account.id
-        ),
-        format!("token {} ({scope}), {expires}", token.name),
-        String::new(),
-    ];
-    if whoami.stores.is_empty() {
-        lines.push("The token opens no stores.".to_owned());
-    } else {
-        let mut rows = vec![("NAME", "ID", String::from("DEFAULT"), false)];
-        for store in &whoami.stores {
-            let mut default = Vec::new();
-            if store.default {
-                default.push("account");
-            }
-            if default_store.is_some_and(|text| text == store.name || text == store.id) {
-                default.push("config");
-            }
-            let used = selected.is_some_and(|selected| selected.store.id == store.id);
-            rows.push((
-                store.name.as_str(),
-                store.id.as_str(),
-                default.join(", "),
-                used,
-            ));
-        }
-        let name = rows
-            .iter()
-            .map(|row| row.0.chars().count())
-            .max()
-            .unwrap_or(0);
-        let id = rows
-            .iter()
-            .map(|row| row.1.chars().count())
-            .max()
-            .unwrap_or(0);
-        for (n, i, default, used) in rows {
-            let mark = if used { '*' } else { ' ' };
-            let line = format!("{mark} {n:name$}  {i:id$}  {default}");
-            lines.push(line.trim_end().to_owned());
-        }
     }
-    if let Some(file) = file {
-        lines.push(String::new());
-        lines.push(format!(
-            "The store is the file {}, which wins over the server {server}.",
-            file.display()
+}
+
+/// The table of `stores`: a heading, then a line for each, `*` on the one
+/// in use, with which defaults it is.
+fn table(
+    stores: &[StoreInfo],
+    selected: Option<&Selected>,
+    default_store: Option<&str>,
+) -> Vec<String> {
+    let mut rows = vec![("NAME", "ID", String::from("DEFAULT"), false)];
+    for store in stores {
+        let mut default = Vec::new();
+        if store.default {
+            default.push("account");
+        }
+        if default_store.is_some_and(|text| text == store.name || text == store.id) {
+            default.push("config");
+        }
+        let used = selected.is_some_and(|selected| selected.store.id == store.id);
+        rows.push((
+            store.name.as_str(),
+            store.id.as_str(),
+            default.join(", "),
+            used,
         ));
     }
-    lines.join("\n") + "\n"
+    let name = rows
+        .iter()
+        .map(|row| row.0.chars().count())
+        .max()
+        .unwrap_or(0);
+    let id = rows
+        .iter()
+        .map(|row| row.1.chars().count())
+        .max()
+        .unwrap_or(0);
+    rows.into_iter()
+        .map(|(n, i, default, used)| {
+            let mark = if used { '*' } else { ' ' };
+            format!("{mark} {n:name$}  {i:id$}  {default}")
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
 }
