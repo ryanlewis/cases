@@ -88,7 +88,7 @@ CASES_STORE="@FAR@" exec "@BIN@" "$@"
 /// What the ssh stand-in runs for a connection while the file `@TRIP@` is
 /// there: `dial-stdio`, with what the connection sends passed on to it until
 /// the first event written, a pickup in these tests, and then, as the words
-/// in the file say, `cut`: nothing more, the far side gone with no answer
+/// in the file say, `cut N`: past the first N events, nothing more, the far side gone with no answer
 /// and `@FAIL@` made, so that the connections after it fail until a test
 /// takes it away, and a pickup's outcome is unknown and was not stored; or
 /// `late S`: the relayed connection, whose
@@ -97,9 +97,8 @@ CASES_STORE="@FAR@" exec "@BIN@" "$@"
 const TRIP: &str = r#"
 use strict;
 use warnings;
-my ($fail, $relay, $mode, @rest) = @ARGV;
-my $arg = $mode eq "late" ? shift @rest : undef;
-my @command = @rest;
+my ($fail, $relay, $mode, $arg, @command) = @ARGV;
+my $skip = $mode eq "cut" ? $arg : 0;
 pipe(my $from, my $to) or die "pipe: $!";
 my $pid = fork() // die "fork: $!";
 if ($pid == 0) {
@@ -114,7 +113,7 @@ while (sysread(STDIN, my $buffer, 65536)) {
     # What came before, in case the request line is split between reads.
     my $seen = $tail . $buffer;
     $tail = substr($seen, -64);
-    if (!$tripped && index($seen, "/events HTTP/1.1") >= 0) {
+    if (!$tripped && index($seen, "/events HTTP/1.1") >= 0 && $skip-- <= 0) {
         $tripped = 1;
         if ($mode eq "cut") {
             open(my $file, ">", $fail) or die "$fail: $!";
@@ -1843,7 +1842,7 @@ fn picking_up_unknown(f: &Forwarding) -> (std::process::Child, Kill, Lines) {
     // The connection that holds its locks is spared; the one its reads and
     // its pickup go over is tripped.
     fs::write(f.env.path("spare"), "1").unwrap();
-    fs::write(f.env.path("trip"), "cut").unwrap();
+    fs::write(f.env.path("trip"), "cut 0").unwrap();
     let mut wait = spawn(
         f.env
             .command(EAGER_BY_LEAD)
@@ -1937,7 +1936,66 @@ fn a_pickup_wait_signalled_with_a_pickup_of_unknown_outcome_names_the_message() 
         )),
         "{stderr}"
     );
+    assert!(
+        !stderr.contains(&format!("{sent}: picked up, but not printed")),
+        "{stderr}"
+    );
     assert!(!picked_up_by(&f, &sent, "lead"), "{stderr}");
+}
+
+/// A pickup wait that ends with a pickup of unknown outcome names it on
+/// stderr as it ends; a signal while it prints the message it took does not
+/// name it again.
+#[test]
+fn a_pickup_of_unknown_outcome_named_as_the_wait_ends_is_not_named_again_on_a_signal() {
+    let f = Forwarding::new();
+    // More than a pipe holds, so that printing it blocks.
+    let body = "x".repeat(100_000);
+    let took = f
+        .ok(&[
+            "message", "--as", "Ryan", "--title", "Big", "--body", &body, "--to", "lead",
+        ])
+        .trim()
+        .to_owned();
+    let unsure = message_to_lead(&f, "Rebase");
+    fs::write(f.env.path("spare"), "1").unwrap();
+    fs::write(f.env.path("trip"), "cut 1").unwrap();
+    let mut wait = spawn(
+        f.env
+            .command(EAGER_BY_LEAD)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let guard = Kill(wait.id());
+    let mut lines = Lines::of(wait.stderr.take().unwrap());
+    lines.wait_for(
+        &format!("{unsure}: may be picked up, but not printed:"),
+        Duration::from_secs(20),
+    );
+    // Long enough to be stuck in the line.
+    thread::sleep(Duration::from_millis(500));
+    signal("TERM", wait.id());
+    let status = wait.wait().unwrap();
+    guard.reaped();
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(15),
+        "{status:?}"
+    );
+    let stderr = lines.all();
+    assert!(
+        stderr.contains(&format!(
+            "{took}: picked up, but not printed: a signal ended the wait\n"
+        )),
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr
+            .matches(&format!("{unsure}: may be picked up, but not printed"))
+            .count(),
+        1,
+        "{stderr}"
+    );
 }
 
 /// An eager pickup wait whose pickup got no answer and was not stored finds
