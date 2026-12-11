@@ -285,4 +285,47 @@ mod tests {
         slow.write_all(b" two").await.unwrap();
         assert_eq!(slow.inner.taken, b"one two");
     }
+
+    /// How long a failed accept with `error` makes serve wait.
+    async fn paused_for(error: io::Error) -> Duration {
+        let started = Instant::now();
+        pause_after(&error).await;
+        started.elapsed()
+    }
+
+    /// A connection the peer gave up on before it was accepted is no reason
+    /// to wait.
+    #[tokio::test(start_paused = true)]
+    async fn an_accept_the_peer_gave_up_on_does_not_wait() {
+        for kind in [
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::ConnectionRefused,
+            io::ErrorKind::ConnectionReset,
+            io::ErrorKind::Interrupted,
+        ] {
+            assert_eq!(paused_for(kind.into()).await, Duration::ZERO, "{kind:?}");
+        }
+    }
+
+    /// Any other failed accept, such as running out of file descriptors,
+    /// waits a second before the next try.
+    #[tokio::test(start_paused = true)]
+    async fn any_other_failed_accept_waits_a_second() {
+        // EMFILE, "too many open files", on Linux and macOS.
+        let out_of_descriptors = io::Error::from_raw_os_error(24);
+        assert_eq!(paused_for(out_of_descriptors).await, Duration::from_secs(1));
+        for kind in [
+            io::ErrorKind::Other,
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::WouldBlock,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::OutOfMemory,
+        ] {
+            assert_eq!(
+                paused_for(kind.into()).await,
+                Duration::from_secs(1),
+                "{kind:?}"
+            );
+        }
+    }
 }
