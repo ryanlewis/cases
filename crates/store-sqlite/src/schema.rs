@@ -797,7 +797,10 @@ CREATE TABLE archive_events (
     }
 
     /// A file with a table in it, rolled back rather than logged ahead, and
-    /// a connection to it that fails at once on a lock.
+    /// a connection to it that fails at once on a lock. Behind a reader, the
+    /// switch waits out the connection's busy timeout in SQLite (only a
+    /// writer racing another has it refused at once), so with none the wait
+    /// tested is `use_wal`'s own.
     fn rollback_file() -> (tempfile::TempDir, PathBuf, Connection) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cases.db");
@@ -857,7 +860,8 @@ CREATE TABLE archive_events (
         let timeout = Duration::from_millis(100);
         let start = Instant::now();
         let error = use_wal(&conn, &path, timeout).unwrap_err();
-        assert!(start.elapsed() >= timeout, "{:?}", start.elapsed());
+        let took = start.elapsed();
+        assert!(timeout <= took && took < 2 * timeout, "{took:?}");
         assert!(
             matches!(&error, crate::Error::Sqlite(e) if crate::error::is_busy(e)),
             "{error:?}"
@@ -869,11 +873,11 @@ CREATE TABLE archive_events (
     fn write_ahead_logging_is_set_once_a_reader_lets_go() {
         let (_dir, path, conn) = rollback_file();
         let reader = reading(&path);
+        let start = Instant::now();
         let lets_go = thread::spawn(move || {
             thread::sleep(Duration::from_millis(100));
             reader.execute_batch("COMMIT;").unwrap();
         });
-        let start = Instant::now();
         use_wal(&conn, &path, Duration::from_secs(5)).unwrap();
         assert!(start.elapsed() >= Duration::from_millis(100));
         lets_go.join().unwrap();
