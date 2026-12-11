@@ -819,12 +819,11 @@ pub(crate) fn classify(status: u16, retry_after: Option<Duration>, body: &[u8]) 
         (409, Some("held")) => Failure::Error(Error::Held { message }),
         (409, Some("lapsed")) => Failure::Error(Error::Lapsed { reason: message }),
         (410, _) => Failure::Error(Error::Gone),
-        (422, Some(name @ ("unknown" | "author" | "invalid" | "transition" | "no-open"))) => {
-            match Category::from_name(name) {
-                Some(category) => refused(category),
-                None => protocol("an unknown category"),
-            }
-        }
+        (422, Some("unknown")) => refused(Category::Unknown),
+        (422, Some("author")) => refused(Category::Author),
+        (422, Some("invalid")) => refused(Category::Invalid),
+        (422, Some("transition")) => refused(Category::Transition),
+        (422, Some("no-open")) => refused(Category::NoOpen),
         (429, _) => Failure::Error(Error::Rate { retry_after }),
         (500, Some("newer")) => Failure::Error(Error::Newer { message }),
         (500..=599, _) => Failure::Error(Error::Server { status, message }),
