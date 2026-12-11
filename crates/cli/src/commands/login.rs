@@ -131,15 +131,8 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
     // The scope comes from the flag alone, never CASES_STORE or the
     // config, so a token's scope is never set by accident (AC-05).
     let stores = scope(ctx.store_flag.as_deref())?;
-    let file = args
-        .file
-        .as_deref()
-        .map(|path| target_file(path, args.force))
-        .transpose()?;
-    let name = match &args.name {
-        Some(name) => checked_name(name)?,
-        None => default_name(file.as_deref()),
-    };
+    let file = target(args)?;
+    let name = token_name(args.name.as_deref(), file.as_deref())?;
     // Read before the sign-in, so that the token it replaces is known.
     let old = match file {
         Some(_) => None,
@@ -149,26 +142,35 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
     let (answer, held) = sign_in(args, &signin, &name, stores.as_deref())?;
     let client = Client::new(server.clone(), answer.token.clone()).with_version(VERSION);
     let whoami = check(&client, &answer)?;
-    if let Some(path) = &file {
-        write_token(path, &answer.token, args.force).map_err(|error| {
-            discard(
-                &client,
-                &answer,
-                &format!("{} cannot be written: {error}", path.display()),
-            )
-        })?;
-        signed_in_page(held, &whoami);
-        print_written(ctx, path, &answer, &whoami)?;
-    } else {
-        let place = keep(&client, &answer, &whoami)?;
-        signed_in_page(held, &whoami);
-        if let Some(old) = old {
-            revoke_old(&server, old, &answer.token);
-        }
-        print_signed_in(ctx, &server, &place, &answer, &whoami)?;
+    let signed_in = SignedIn {
+        client: &client,
+        answer: &answer,
+        whoami: &whoami,
+        held,
+    };
+    match &file {
+        Some(path) => to_file(ctx, signed_in, path, args.force)?,
+        None => to_store(ctx, signed_in, &server, old)?,
     }
     notes(&server, &ctx.config, file.is_none());
     Ok(())
+}
+
+/// The file `--file` names, if any, checked as [`target_file`] does.
+fn target(args: &Args) -> Result<Option<PathBuf>, Error> {
+    args.file
+        .as_deref()
+        .map(|path| target_file(path, args.force))
+        .transpose()
+}
+
+/// The token's name: `--name`, checked, else one for this machine, and
+/// the file when it is written to one.
+fn token_name(flag: Option<&str>, file: Option<&Path>) -> Result<String, Error> {
+    match flag {
+        Some(name) => checked_name(name),
+        None => Ok(default_name(file)),
+    }
 }
 
 /// Signs in by the device flow with `--device`, else in the browser, which
@@ -184,6 +186,57 @@ fn sign_in(
     }
     let (answer, held) = loopback(signin, name, stores, args.no_browser)?;
     Ok((answer, Some(held)))
+}
+
+/// A sign-in whose token passed its check.
+struct SignedIn<'a> {
+    client: &'a Client,
+    answer: &'a TokenAnswer,
+    whoami: &'a Whoami,
+    /// The browser held for the page that says how it ended, if any.
+    held: Option<Held>,
+}
+
+/// `login --file`: writes the token to `path`, revoking it when that
+/// fails, and says so.
+fn to_file(ctx: &mut Ctx, signed_in: SignedIn<'_>, path: &Path, force: bool) -> Result<(), Error> {
+    let SignedIn {
+        client,
+        answer,
+        whoami,
+        held,
+    } = signed_in;
+    write_token(path, &answer.token, force).map_err(|error| {
+        discard(
+            client,
+            answer,
+            &format!("{} cannot be written: {error}", path.display()),
+        )
+    })?;
+    signed_in_page(held, whoami);
+    print_written(ctx, path, answer, whoami)
+}
+
+/// `login`: keeps the token, then revokes the one it replaces, `old`, and
+/// says so.
+fn to_store(
+    ctx: &mut Ctx,
+    signed_in: SignedIn<'_>,
+    server: &Server,
+    old: Option<Login>,
+) -> Result<(), Error> {
+    let SignedIn {
+        client,
+        answer,
+        whoami,
+        held,
+    } = signed_in;
+    let place = keep(client, answer, whoami)?;
+    signed_in_page(held, whoami);
+    if let Some(old) = old {
+        revoke_old(server, old, &answer.token);
+    }
+    print_signed_in(ctx, server, &place, answer, whoami)
 }
 
 /// Tells the browser held for a sign-in, if any, that it is signed in.
