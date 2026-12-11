@@ -4,6 +4,7 @@ use cases_core::{Append, Store};
 use rusqlite::Connection;
 use tempfile::TempDir;
 
+use crate::key::RowId;
 use crate::{Db, Key, Writer};
 
 /// A store at `cases.db` in a directory of its own, where no file is yet.
@@ -57,4 +58,22 @@ pub(crate) fn count(db: &Db, table: &str) -> i64 {
             row.get(0)
         })
         .unwrap()
+}
+
+/// Puts bytes that are not UTF-8, as only another writer can, in `column`
+/// of the case's second row: in `data`, the bytes of `{"body":"<ff>"}`; in
+/// `author` or `event`, the byte ff.
+pub(crate) fn not_utf8(db: &Db, key: Key, column: &str) {
+    let value = match column {
+        "data" => "x'7b22626f6479223a22ff227d'",
+        "author" | "event" => "CAST(x'ff' AS TEXT)",
+        _ => panic!("no column {column} to put bytes in"),
+    };
+    let changed = sql(db)
+        .execute(
+            &format!("UPDATE events SET {column} = {value} WHERE case_key = ?1 AND seq = 2"),
+            [key.sql()],
+        )
+        .unwrap();
+    assert_eq!(changed, 1, "no second row of {key:?}");
 }

@@ -138,14 +138,19 @@ async fn stopped_during_pause<F: Future<Output = ()>>(
 /// descriptors, is given a second before the next try, as `axum::serve`
 /// does.
 async fn pause_after(error: &io::Error) {
-    if !matches!(
-        error.kind(),
+    if let Some(pause) = pause_for(error.kind()) {
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// How long to wait after an accept that failed with `kind`, if at all.
+fn pause_for(kind: io::ErrorKind) -> Option<Duration> {
+    match kind {
         io::ErrorKind::ConnectionAborted
-            | io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::ConnectionReset
-            | io::ErrorKind::Interrupted
-    ) {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        | io::ErrorKind::ConnectionRefused
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::Interrupted => None,
+        _ => Some(Duration::from_secs(1)),
     }
 }
 
@@ -312,6 +317,44 @@ mod tests {
         tokio::time::advance(Duration::from_secs(60)).await;
         slow.write_all(b" two").await.unwrap();
         assert_eq!(slow.inner.taken, b"one two");
+    }
+
+    /// How long a failed accept with `error` makes serve wait.
+    async fn paused_for(error: io::Error) -> Duration {
+        let started = Instant::now();
+        pause_after(&error).await;
+        started.elapsed()
+    }
+
+    /// A failed accept the peer gave up on does not wait; any other, such
+    /// as running out of file descriptors, waits a second (the kinds are in
+    /// `the_pause_after_each_failed_accept`).
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_accept_waits_only_when_it_should() {
+        let reset = io::Error::from(io::ErrorKind::ConnectionReset);
+        assert_eq!(paused_for(reset).await, Duration::ZERO);
+        // EMFILE, "too many open files", on Linux and macOS.
+        let out_of_descriptors = io::Error::from_raw_os_error(24);
+        assert_eq!(paused_for(out_of_descriptors).await, Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_pause_after_each_failed_accept() {
+        let second = Some(Duration::from_secs(1));
+        for (kind, pause) in [
+            (io::ErrorKind::ConnectionAborted, None),
+            (io::ErrorKind::ConnectionRefused, None),
+            (io::ErrorKind::ConnectionReset, None),
+            (io::ErrorKind::Interrupted, None),
+            (io::Error::from_raw_os_error(24).kind(), second),
+            (io::ErrorKind::Other, second),
+            (io::ErrorKind::TimedOut, second),
+            (io::ErrorKind::WouldBlock, second),
+            (io::ErrorKind::PermissionDenied, second),
+            (io::ErrorKind::OutOfMemory, second),
+        ] {
+            assert_eq!(pause_for(kind), pause, "{kind:?}");
+        }
     }
 
     /// A stop during the pause after a failed accept, such as one for
