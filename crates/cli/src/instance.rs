@@ -2,7 +2,6 @@
 //! state directory while it runs (SV-02), which `show`, `status` and `inbox`
 //! read.
 
-use std::env;
 use std::fs;
 use std::io;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -68,25 +67,21 @@ pub(crate) fn link(url: &str, proxied: &[String]) -> String {
 /// How long to wait for the serve's address to accept a connection.
 const DIAL_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// The state directory: `$XDG_STATE_HOME/cases`, or `~/.local/state/cases`.
+/// The state directory: `$XDG_STATE_HOME/cases` when `$XDG_STATE_HOME` is
+/// an absolute path, or `~/.local/state/cases`.
 ///
 /// # Errors
 ///
-/// When neither `$XDG_STATE_HOME` nor `$HOME` is set.
+/// When neither an absolute `$XDG_STATE_HOME` nor `$HOME` is set.
 pub(crate) fn dir() -> Result<PathBuf, Error> {
-    let base = if let Some(dir) = env::var_os("XDG_STATE_HOME").filter(|dir| !dir.is_empty()) {
-        PathBuf::from(dir)
-    } else {
-        let home = env::var_os("HOME")
-            .filter(|home| !home.is_empty())
-            .ok_or_else(|| {
-                Error::new(
-                    "cannot find the state directory: neither $XDG_STATE_HOME nor $HOME is set",
-                )
-            })?;
-        PathBuf::from(home).join(".local").join("state")
-    };
-    Ok(base.join("cases"))
+    crate::config::base_dir("XDG_STATE_HOME", &[".local", "state"])
+        .map(|base| base.join("cases"))
+        .ok_or_else(|| {
+            Error::new(
+                "cannot find the state directory: neither an absolute $XDG_STATE_HOME nor $HOME \
+                 is set",
+            )
+        })
 }
 
 /// The instance file for the store at `store`, in the state directory:

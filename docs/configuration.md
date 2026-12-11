@@ -11,7 +11,7 @@ A command uses the first of these that is set:
 5. the config file's `store`
 6. `$XDG_DATA_HOME/cases/cases.db`, or `~/.local/share/cases/cases.db`
 
-A relative `$XDG_DATA_HOME` or `$XDG_CONFIG_HOME` counts as unset, as the XDG Base Directory spec says.
+A relative `$XDG_DATA_HOME`, `$XDG_CONFIG_HOME` or `$XDG_STATE_HOME` counts as unset, as the XDG Base Directory spec says.
 
 On Linux and macOS a new store is readable only by you: the file is `0600`, and any directory cases makes for it `0700`. A store or directory that already exists keeps its mode.
 

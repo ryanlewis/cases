@@ -296,7 +296,7 @@ fn type_name(value: &toml::Value) -> &'static str {
 pub(crate) const DEFAULT_LISTEN: &str = "127.0.0.1:7337";
 
 /// The value `key`, one of [`KEYS`], has when nothing sets it. The store's
-/// is empty when neither `$XDG_DATA_HOME` nor `$HOME` is set.
+/// is empty when neither an absolute `$XDG_DATA_HOME` nor `$HOME` is set.
 pub(crate) fn default(key: &str) -> String {
     match key {
         "store" => default_store().map_or_else(String::new, |path| path.display().to_string()),
@@ -453,20 +453,21 @@ pub(crate) fn is_path(text: &str) -> bool {
 ///
 /// # Errors
 ///
-/// When neither `$XDG_DATA_HOME` nor `$HOME` is set.
+/// When neither an absolute `$XDG_DATA_HOME` nor `$HOME` is set.
 pub(crate) fn default_store_path() -> Result<PathBuf, Error> {
     default_store()
         .ok_or_else(|| Error::new("--store or CASES_STORE must name the case store file"))
 }
 
 /// `$XDG_DATA_HOME/cases/cases.db` or `~/.local/share/cases/cases.db`, or
-/// `None` when neither variable is set.
+/// `None` when neither an absolute `$XDG_DATA_HOME` nor `$HOME` is set.
 fn default_store() -> Option<PathBuf> {
     base_dir("XDG_DATA_HOME", &[".local", "share"]).map(|base| base.join("cases").join("cases.db"))
 }
 
 /// The config directory of cases, `$XDG_CONFIG_HOME/cases` or
-/// `~/.config/cases`, or `None` when neither variable is set. The config
+/// `~/.config/cases`, or `None` when neither an absolute `$XDG_CONFIG_HOME`
+/// nor `$HOME` is set. The config
 /// file is there unless `--config` or `CASES_CONFIG` names another; the
 /// credentials file always is.
 pub(crate) fn config_dir() -> Option<PathBuf> {
@@ -474,9 +475,9 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
 }
 
 /// The directory `$var` names, else `$HOME` joined with `under`, or `None`
-/// when neither is set. A relative `$var` counts as unset: see
+/// when neither an absolute `$var` nor `$HOME` is set: see
 /// [`base_dir_from`].
-fn base_dir(var: &str, under: &[&str]) -> Option<PathBuf> {
+pub(crate) fn base_dir(var: &str, under: &[&str]) -> Option<PathBuf> {
     base_dir_from(env::var_os(var), home(), under)
 }
 
@@ -524,8 +525,9 @@ mod tests {
     use super::*;
 
     /// The XDG variable when it is an absolute path, else `$HOME` and
-    /// `under`, else nothing.
+    /// `under`, else nothing. The paths are Unix ones.
     #[test]
+    #[cfg(unix)]
     fn a_base_dir_is_the_absolute_variable_then_home() {
         let home = || Some(PathBuf::from("/h"));
         let under = [".local", "share"];

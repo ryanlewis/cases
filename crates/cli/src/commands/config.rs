@@ -75,8 +75,8 @@ pub(crate) const TEMPLATE: &str = concat!(
 # Defaults for the flags below. Precedence is flag > environment >
 # this file > built-in default.
 #
-# Read from $XDG_CONFIG_HOME/cases/config.toml, or
-# ~/.config/cases/config.toml. Override with --config PATH or
+# Read from $XDG_CONFIG_HOME/cases/config.toml for an absolute
+# $XDG_CONFIG_HOME, or ~/.config/cases/config.toml. Override with --config PATH or
 # $CASES_CONFIG. The file is optional.
 #
 # Uncomment a line to change the default.
@@ -84,7 +84,8 @@ pub(crate) const TEMPLATE: &str = concat!(
 # Case store: one SQLite file, made on the first write. Same as --store
 # or $CASES_STORE. A leading ~ is expanded. Keep it on a local disk,
 # not in a synced folder or on a network share. Default:
-# $XDG_DATA_HOME/cases/cases.db, or ~/.local/share/cases/cases.db.
+# $XDG_DATA_HOME/cases/cases.db for an absolute $XDG_DATA_HOME, or
+# ~/.local/share/cases/cases.db.
 # store = "~/cases/work.db"
 
 # Forward every command to the store on another machine, over ssh:

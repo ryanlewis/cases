@@ -26,8 +26,8 @@ pub(crate) struct Cli {
                     ssh://[user@]host[:port], or over a command of yours, exec:<command>. \
                     Default: $CASES_FORWARD, then $CASES_STORE, then the config file's \
                     forward (which also takes http://host[:port], a cases serve there), \
-                    then its store, else $XDG_DATA_HOME/cases/cases.db or \
-                    ~/.local/share/cases/cases.db."
+                    then its store, else $XDG_DATA_HOME/cases/cases.db for an absolute \
+                    $XDG_DATA_HOME or ~/.local/share/cases/cases.db."
         )
     )]
     #[cfg_attr(
@@ -40,8 +40,8 @@ pub(crate) struct Cli {
                 https://host/<name or id>. Default: $CASES_FORWARD, then $CASES_STORE, then \
                 the config file's forward (which also takes http://host[:port], a cases \
                 serve there), then its store, then with a server the account's \
-                default store, else $XDG_DATA_HOME/cases/cases.db or \
-                ~/.local/share/cases/cases.db."
+                default store, else $XDG_DATA_HOME/cases/cases.db for an absolute \
+                $XDG_DATA_HOME or ~/.local/share/cases/cases.db."
         )
     )]
     pub(crate) store: Option<String>,
@@ -51,7 +51,8 @@ pub(crate) struct Cli {
         global = true,
         value_name = "PATH",
         help = "TOML config file that supplies flag defaults. Default: $CASES_CONFIG, then \
-                $XDG_CONFIG_HOME/cases/config.toml or ~/.config/cases/config.toml."
+                $XDG_CONFIG_HOME/cases/config.toml for an absolute $XDG_CONFIG_HOME or \
+                ~/.config/cases/config.toml."
     )]
     pub(crate) config: Option<String>,
 
