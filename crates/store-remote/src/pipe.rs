@@ -239,6 +239,18 @@ impl Stdin {
     }
 }
 
+/// Where the answer to a pipe's last request is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    /// Read to its end, or there was no request.
+    Done,
+    /// Not read to its end: a pipe dropped so has given the request up.
+    Due,
+    /// Waited for no longer, but the child keeps its grace: see
+    /// [`Pipe::exchange`].
+    Late,
+}
+
 /// One connection: a child, its stdin, what it has written to stdout and
 /// not been read yet, and its stderr.
 pub(crate) struct Pipe {
@@ -258,6 +270,10 @@ pub(crate) struct Pipe {
     buffers: LazyBuffers,
     /// Set once the child's stdout ended or failed.
     ended: bool,
+    /// Where the answer to the last request is.
+    answer: Answer,
+    /// Set once the child is reaped: its id may then be another's.
+    reaped: bool,
 }
 
 impl fmt::Debug for Pipe {
@@ -335,6 +351,8 @@ impl Pipe {
             stderr_ended: Mutex::new(stderr_ended),
             buffers: LazyBuffers::new(input, output),
             ended: false,
+            answer: Answer::Done,
+            reaped: false,
         })
     }
 
@@ -353,6 +371,7 @@ impl Pipe {
         if stdin.stuck {
             return Err(ureq::Error::Timeout(reason));
         }
+        self.answer = Answer::Due;
         let written = if stdin.requests.send(bytes).is_ok() {
             let written = stdin
                 .written
@@ -380,11 +399,11 @@ impl Pipe {
 
     /// Marks the request on its way as given up on, when its answer did not
     /// come in time, as a write not done in time is: the pipe takes no
-    /// other, and its child is killed at once when it is dropped. For a
-    /// local child, such as an `exec:` forward's, that keeps a write the
-    /// caller was told timed out from landing afterwards. Over ssh the
-    /// request may be on the far side already, so it may or may not have
-    /// been stored.
+    /// other. Its child is killed at once when it is dropped, as it is
+    /// whenever a request's answer was not read to its end. For a local
+    /// child, such as an `exec:` forward's, that keeps a write the caller
+    /// was told failed from landing afterwards. Over ssh the request may be
+    /// on the far side already, so it may or may not have been stored.
     fn give_up(&mut self) {
         if let Some(stdin) = self.stdin.as_mut() {
             stdin.stuck = true;
@@ -396,7 +415,10 @@ impl Pipe {
         let until = Instant::now() + grace;
         loop {
             match self.child.try_wait() {
-                Ok(Some(status)) => return Some(status),
+                Ok(Some(status)) => {
+                    self.reaped = true;
+                    return Some(status);
+                }
                 Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
                 _ => return None,
             }
@@ -404,8 +426,12 @@ impl Pipe {
     }
 
     /// Whether the child is there still, between exchanges: its stdout has
-    /// not ended, nor sent anything not asked for.
+    /// not ended, nor sent anything not asked for, and it can take another
+    /// request.
     pub(crate) fn is_open(&mut self) -> bool {
+        if self.stdin.as_ref().is_some_and(|stdin| stdin.stuck) {
+            return false;
+        }
         let stdout = self
             .stdout
             .get_mut()
@@ -446,11 +472,12 @@ impl Pipe {
 impl Pipe {
     /// Sends `request`, as it is, and reads one answer, sent with its
     /// length and a body of at most `limit` bytes, within `timeout`: its
-    /// status and body. The connection stays open after it. With
-    /// `give_up`, an answer that does not come in time gives the request up
-    /// as [`Pipe::give_up`] says; without it, the child keeps its grace when
-    /// the pipe is dropped, for a request that is better late than never,
-    /// such as a hold's release.
+    /// status and body. The connection stays open after it. An answer that
+    /// does not come in time leaves the pipe taking no other request. With
+    /// `give_up`, the request is given up as [`Pipe::give_up`] says; without
+    /// it, the child keeps its grace when the pipe is dropped, for a request
+    /// that is better late than never if the child finishes within it, such
+    /// as a hold's release.
     pub(crate) fn exchange(
         &mut self,
         request: &[u8],
@@ -463,6 +490,7 @@ impl Pipe {
         let mut got = Vec::new();
         loop {
             if let Some(answer) = answer_in(&got, limit)? {
+                self.answer = Answer::Done;
                 return Ok(answer);
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -477,8 +505,9 @@ impl Pipe {
                     return Err(ureq::Error::Io(error));
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if give_up {
-                        self.give_up();
+                    self.give_up();
+                    if !give_up {
+                        self.answer = Answer::Late;
                     }
                     return Err(ureq::Error::Timeout(ureq::Timeout::Global));
                 }
@@ -709,8 +738,11 @@ impl Transport for Pipe {
     }
 
     /// Whether the connection can take another request. A pipe that
-    /// failed is never asked: the HTTP client drops it.
+    /// failed is never asked: the HTTP client drops it. It asks only once
+    /// an answer is read to its end, before it keeps the pipe for another
+    /// request, or of a pipe it kept: no answer is due after.
     fn is_open(&mut self) -> bool {
+        self.answer = Answer::Done;
         // Bytes the child sent past its answer close it, as does a write
         // or an answer not done in time.
         if !self.pending.is_empty() || self.stdin.as_ref().is_none_or(|stdin| stdin.stuck) {
@@ -744,21 +776,45 @@ impl Drop for Pipe {
     /// A child with a write not done in time is killed at once: the write's
     /// thread holds its stdin, so the child would not see it close, and any
     /// grace is only time in which a request given up on could still land.
-    /// So is a child whose answer did not come in time, for the second
-    /// reason: a local child, killed, cannot store the request after all.
+    /// So is a child whose answer was not read to its end, whatever ended
+    /// the wait for it, for the second reason: a local child, killed,
+    /// cannot store the request after all. A patient exchange's child
+    /// keeps its grace.
     fn drop(&mut self) {
         let stuck = self.stdin.as_ref().is_some_and(|stdin| stdin.stuck);
+        let at_once = match self.answer {
+            Answer::Due => true,
+            Answer::Late => false,
+            Answer::Done => stuck,
+        };
+        if at_once {
+            // Killed before its stdin is closed, so that it never sees the
+            // close and goes on as a child that ends on its own would.
+            self.kill();
+            self.stdin = None;
+            return;
+        }
         self.stdin = None;
-        let grace = if stuck { Duration::ZERO } else { CLOSE_GRACE };
-        if self.exited(grace).is_none() {
-            #[cfg(unix)]
+        if self.exited(CLOSE_GRACE).is_none() {
+            self.kill();
+        }
+    }
+}
+
+impl Pipe {
+    /// Kills the child and its process group, and reaps it. The group is
+    /// killed only while the child is not reaped, while its id cannot be
+    /// another's.
+    fn kill(&mut self) {
+        #[cfg(unix)]
+        if !self.reaped {
             let _ = rustix::process::kill_process_group(
                 rustix::process::Pid::from_child(&self.child),
                 rustix::process::Signal::KILL,
             );
-            let _ = self.child.kill();
-            let _ = self.child.wait();
         }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -817,6 +873,57 @@ mod tests {
             start.elapsed() < CLOSE_GRACE
         });
         assert!(inside);
+    }
+
+    /// A request written whose answer is not read to its end is given up
+    /// on when the pipe is dropped, however the caller came to stop: its
+    /// budget ran out with none left to wait with, as the HTTP client's
+    /// own checks can end it without asking the pipe, or the read failed.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_dropped_with_its_answer_due_kills_its_child_at_once() {
+        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args(["30"]));
+        let inside = (0..3).any(|_| {
+            let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
+            pipe.write(
+                b"GET / HTTP/1.1\r\n\r\n".to_vec(),
+                Some(Duration::from_secs(5)),
+                ureq::Timeout::Global,
+            )
+            .unwrap();
+            let start = Instant::now();
+            drop(pipe);
+            start.elapsed() < CLOSE_GRACE
+        });
+        assert!(inside);
+    }
+
+    /// The wait for a 100 Continue that ends is no answer given up on: the
+    /// HTTP client sends the body all the same, so the pipe still takes it.
+    #[cfg(unix)]
+    #[test]
+    fn a_wait_for_100_continue_that_ends_leaves_the_pipe_taking_the_body() {
+        let dial = Arc::new(Dial::new("cat", "exec:cat"));
+        let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
+        let waited = Transport::await_input(
+            &mut pipe,
+            NextTimeout {
+                after: Duration::from_millis(30).into(),
+                reason: ureq::Timeout::Await100,
+                per_read: None,
+                per_write: None,
+            },
+        );
+        assert!(
+            matches!(waited, Err(ureq::Error::Timeout(ureq::Timeout::Await100))),
+            "{waited:?}"
+        );
+        let written = pipe.write(
+            b"{}".to_vec(),
+            Some(Duration::from_secs(5)),
+            ureq::Timeout::SendBody,
+        );
+        assert!(written.is_ok(), "{written:?}");
     }
 
     /// A pipe that is not stuck closes the child's stdin, and gives it its

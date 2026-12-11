@@ -301,7 +301,8 @@ impl Link {
             Link::Pipe {
                 mut pipe, release, ..
             } => {
-                // A late answer still lets go: the child keeps its grace.
+                // A late answer keeps the child's grace: a far side that
+                // finishes within it still lets go.
                 let _ = pipe.exchange(&release, timeout, RENEW_LIMIT, false);
             }
             Link::Http {

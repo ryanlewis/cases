@@ -1162,7 +1162,7 @@ fn a_write_whose_answer_timed_out_is_not_stored_later() {
     let mut limits = quick();
     limits.request = Duration::from_millis(50);
     let (dir, store) = over(
-        "read -r line; cat >/dev/null; echo stored >> \"$LOG\"",
+        "read -r line && cat >/dev/null && echo stored >> \"$LOG\"",
         &[],
         limits,
     );
@@ -1178,10 +1178,10 @@ fn a_write_whose_answer_timed_out_is_not_stored_later() {
 
 /// A hold's release whose answer does not come in time is not given up
 /// on: its child sees its stdin close and has its grace, so a far side
-/// that is slow to answer still lets go, rather than keep the hold until
-/// the lease runs out.
+/// that finishes within that grace still lets go, rather than keep the
+/// hold until the lease runs out.
 #[test]
-fn a_release_whose_answer_is_late_still_reaches_the_far_side() {
+fn a_release_whose_answer_is_late_keeps_its_child_s_grace() {
     let (dir, store) = over(LEASING, &[("LEASE", "3000"), ("THEN", "eof")], quick());
     let hold = store.hold(&[("worker", "lead")]).unwrap();
     hold.release();
