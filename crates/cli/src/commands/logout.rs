@@ -81,7 +81,10 @@ fn stored(server: &Server, forget: bool, ctx: &mut Ctx) -> Result<(), Error> {
         // token's; and on macOS with the keychain off, a login kept there
         // looks absent. A login made meanwhile may have just written the
         // list: it is a cache, which the next command reads again.
-        let keychain_hidden = cfg!(target_os = "macos") && !credentials::keychain_on();
+        #[cfg(target_os = "macos")]
+        let keychain_hidden = !credentials::keychain_on();
+        #[cfg(not(target_os = "macos"))]
+        let keychain_hidden = false;
         if other.is_none() && !keychain_hidden && store::forget_list(server)? {
             writeln!(
                 ctx.out,
