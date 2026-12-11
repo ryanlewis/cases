@@ -562,8 +562,9 @@ fn answer_in(got: &[u8], limit: u64) -> Result<Option<(u16, Vec<u8>)>, ureq::Err
 }
 
 /// Sends what the child's `stdout` gives, chunk by chunk, until it ends or
-/// nobody takes it. A read that fails ends the connection, as its end
-/// does: the request is sent again, if it may be.
+/// nobody takes it. A read that fails, other than by being interrupted,
+/// ends the connection, as its end does: the request is sent again, if it
+/// may be.
 fn read_stdout(stdout: &mut impl Read, send: &Sender<io::Result<Vec<u8>>>) {
     let mut buf = vec![0; 16 * 1024];
     loop {
@@ -574,6 +575,7 @@ fn read_stdout(stdout: &mut impl Read, send: &Sender<io::Result<Vec<u8>>>) {
                     return;
                 }
             }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => {
                 let _ = send.send(Err(error));
                 return;
@@ -924,6 +926,28 @@ mod tests {
             .map(|chunk| chunk.map_err(|e| e.kind()))
             .collect();
         assert_eq!(got, [Ok(b"HTTP".to_vec()), Err(io::ErrorKind::Other)]);
+    }
+
+    /// An interrupted read is read again, as `Read` says to: a signal to
+    /// the process does not end a healthy connection.
+    #[test]
+    fn a_stdout_read_that_is_interrupted_is_read_again() {
+        let mut stdout = Script(
+            [
+                Ok(&b"HTTP"[..]),
+                failed(io::ErrorKind::Interrupted),
+                Ok(&b"/1.1"[..]),
+            ]
+            .into(),
+        );
+        let (send, got) = mpsc::channel();
+        read_stdout(&mut stdout, &send);
+        drop(send);
+        let got: Vec<_> = got
+            .iter()
+            .map(|chunk| chunk.map_err(|e| e.kind()))
+            .collect();
+        assert_eq!(got, [Ok(b"HTTP".to_vec()), Ok(b"/1.1".to_vec())]);
     }
 
     #[test]
