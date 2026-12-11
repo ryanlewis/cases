@@ -1585,30 +1585,10 @@ impl<'a> Listening<'a> {
         if self.due.is_some_and(|due| Instant::now() < due) {
             return;
         }
-        let id = match &self.id {
-            Some(id) => id.clone(),
-            None => match (self.new_wait)() {
-                Ok(id) => self.id.insert(id).clone(),
-                Err(error) => {
-                    let message = format!("this wait is not recorded as listening: {error}");
-                    if warned.insert(message.clone()) {
-                        ctx::warn(message);
-                    }
-                    return;
-                }
-            },
+        let Some(id) = self.wait_id(warned) else {
+            return;
         };
-        // The store keeps no doing line for a worker none of whose waits is
-        // listening, so a worker whose records have all lapsed, as they do
-        // when beats fail for longer than [`LAPSE`](cases_core::LAPSE), has
-        // lost the line it was given: its next record gives it again. A
-        // store that cannot be read leaves the workers as they were.
-        if self.doing.is_some()
-            && let Ok(waits) = db.waits()
-        {
-            self.given
-                .retain(|worker| waits.iter().any(|wait| wait.worker == *worker));
-        }
+        self.forget_lapsed(db);
         let mut failed = false;
         for worker in self.workers {
             // The doing line goes on each worker's first record alone, and
@@ -1637,6 +1617,39 @@ impl<'a> Listening<'a> {
         }
         let next = if failed { RETRY } else { HEARTBEAT };
         self.due = Some(Instant::now() + next);
+    }
+
+    /// The id the wait records itself by, made at its first beat. One that
+    /// cannot be made is warned about once, in `warned`, and tried again at
+    /// the next beat.
+    fn wait_id(&mut self, warned: &mut HashSet<String>) -> Option<String> {
+        if self.id.is_none() {
+            match (self.new_wait)() {
+                Ok(id) => self.id = Some(id),
+                Err(error) => {
+                    let message = format!("this wait is not recorded as listening: {error}");
+                    if warned.insert(message.clone()) {
+                        ctx::warn(message);
+                    }
+                }
+            }
+        }
+        self.id.clone()
+    }
+
+    /// Forgets the doing line given to each worker none of whose waits is
+    /// listening in `db`. The store keeps no doing line for such a worker,
+    /// so one whose records have all lapsed, as they do when beats fail for
+    /// longer than [`LAPSE`](cases_core::LAPSE), has lost the line it was
+    /// given: its next record gives it again. A store that cannot be read
+    /// leaves the workers as they were.
+    fn forget_lapsed(&mut self, db: &AnyStore) {
+        if self.doing.is_some()
+            && let Ok(waits) = db.waits()
+        {
+            self.given
+                .retain(|worker| waits.iter().any(|wait| wait.worker == *worker));
+        }
     }
 
     /// The turn `case`, a message, gives this wait, if any: a sent message
