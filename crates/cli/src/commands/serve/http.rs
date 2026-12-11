@@ -69,7 +69,9 @@ pub(crate) async fn serve(
                 let stream = match accepted {
                     Ok((stream, _)) => stream,
                     Err(error) => {
-                        pause_after(&error).await;
+                        if stopped_during_pause(&error, &mut stop).await {
+                            break;
+                        }
                         continue;
                     }
                 };
@@ -103,6 +105,18 @@ pub(crate) async fn serve(
     // closes its connection.
     drop(connections);
     left
+}
+
+/// Waits after a failed accept as [`pause_after`] does, unless `stop` is
+/// done first: a stop is not held up by the pause. Gives whether it was.
+async fn stopped_during_pause<F: Future<Output = ()>>(
+    error: &io::Error,
+    stop: &mut Pin<&mut F>,
+) -> bool {
+    tokio::select! {
+        () = stop => true,
+        () = pause_after(error) => false,
+    }
 }
 
 /// Waits after a failed accept. A connection the peer gave up on before it
@@ -284,5 +298,28 @@ mod tests {
         tokio::time::advance(Duration::from_secs(60)).await;
         slow.write_all(b" two").await.unwrap();
         assert_eq!(slow.inner.taken, b"one two");
+    }
+
+    /// A stop during the pause after a failed accept, such as one for
+    /// running out of file descriptors, is not held up by the pause.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_during_the_pause_after_a_failed_accept_wins_at_once() {
+        // EMFILE, "too many open files", on Linux and macOS.
+        let out_of_descriptors = io::Error::from_raw_os_error(24);
+        let stop = tokio::time::sleep(Duration::from_millis(100));
+        let mut stop = std::pin::pin!(stop);
+        let started = Instant::now();
+        assert!(stopped_during_pause(&out_of_descriptors, &mut stop).await);
+        assert_eq!(started.elapsed(), Duration::from_millis(100));
+    }
+
+    /// With no stop, the pause runs its course.
+    #[tokio::test(start_paused = true)]
+    async fn with_no_stop_the_pause_runs_its_course() {
+        let out_of_descriptors = io::Error::from_raw_os_error(24);
+        let mut stop = std::pin::pin!(std::future::pending::<()>());
+        let started = Instant::now();
+        assert!(!stopped_during_pause(&out_of_descriptors, &mut stop).await);
+        assert_eq!(started.elapsed(), Duration::from_secs(1));
     }
 }
