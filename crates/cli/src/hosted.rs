@@ -629,7 +629,21 @@ pub(crate) fn forget_account(server: &Server, token: &Token) -> Result<bool, Err
     if kept_list(server, token).is_none() {
         return Ok(false);
     }
-    let path = list_path(server)?;
+    forget_list(server)
+}
+
+/// Removes the kept list for `server`, whatever token it was read with, and
+/// gives whether there was one: for `cases logout` with no stored login,
+/// which removes a list an earlier logout could not.
+///
+/// # Errors
+///
+/// When the list is there and cannot be removed.
+pub(crate) fn forget_list(server: &Server) -> Result<bool, Error> {
+    // With no state directory there is no list.
+    let Ok(path) = list_path(server) else {
+        return Ok(false);
+    };
     match fs::remove_file(&path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
