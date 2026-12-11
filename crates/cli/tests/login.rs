@@ -604,6 +604,65 @@ fn an_exchange_rides_out_a_503_and_a_lost_answer_names_the_token_page() {
     assert!(!home.credentials().exists());
 }
 
+/// An exchange the server refuses ends the sign-in with why: a code it
+/// will not take, or anything else, by the server's own words.
+#[test]
+fn an_exchange_the_server_refuses_says_why() {
+    for (fault, says) in [
+        (
+            Fault::Refuse(400, "invalid_grant"),
+            "the server refused the sign-in's code (the fake refused): run cases login again",
+        ),
+        (
+            Fault::Refuse(400, "request"),
+            "the server refused the request: the fake refused",
+        ),
+    ] {
+        let home = Home::new();
+        let running = home.start(&["login", "--no-browser"]);
+        let url = running.url();
+        home.fake.fault(fault);
+        let page = browse(&home.fake.approve(&url).unwrap());
+        let out = running.finish();
+        assert_eq!(out.code, 1, "{out:?}");
+        assert!(page.contains("The sign-in failed"), "{page}");
+        assert_eq!(
+            out.stderr.lines().last().unwrap(),
+            format!("Error: {}: {says}", home.fake.url()),
+            "{out:?}"
+        );
+        assert!(!home.credentials().exists());
+    }
+}
+
+/// Over ssh, with no display to open a browser on, the sign-in says to use
+/// --device; with a display (off macOS, where there is always one), or not
+/// over ssh, it does not.
+#[test]
+fn over_ssh_with_no_display_the_sign_in_points_at_device() {
+    const HINT: &str = "No browser on this machine? Run cases login --device instead.\n";
+    // The command's environment starts empty, so DISPLAY is set only here.
+    let stderr = |vars: &[(&str, &str)]| {
+        let mut home = Home::new();
+        for (name, value) in vars {
+            home.env.set(name, value);
+        }
+        let running = home.start(&["login", "--no-browser"]);
+        let url = running.url();
+        let page = browse(&home.fake.approve(&url).unwrap());
+        let out = running.finish();
+        assert_eq!(out.code, 0, "{out:?}");
+        assert!(page.contains("Signed in as ryan."), "{page}");
+        out.stderr
+    };
+    let ssh = ("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22");
+    assert!(stderr(&[ssh]).contains(HINT));
+    assert!(!stderr(&[]).contains(HINT));
+    if !cfg!(target_os = "macos") {
+        assert!(!stderr(&[ssh, ("DISPLAY", ":0")]).contains(HINT));
+    }
+}
+
 #[test]
 fn signing_in_again_revokes_the_token_it_replaces() {
     let home = Home::new();
