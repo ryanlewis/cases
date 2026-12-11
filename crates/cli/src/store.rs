@@ -125,39 +125,48 @@ impl Target {
 /// When a forward, a URL or the server is not one, or no store is given and
 /// the default file cannot be found.
 pub(crate) fn select(flag: Option<&str>, config: &Config) -> Result<Selection, Error> {
-    let server = || server(config);
     let store = config::store_text(flag, config);
     if let Some((text, from)) = config::forward_text(config)
         && config::forward_wins(from, store.as_ref().map(|(_, source)| *source))
     {
-        let forward = text.parse().map_err(|error: Error| {
-            let key = if from == "env" {
-                config::FORWARD_ENV
-            } else {
-                "the config file's forward"
-            };
-            Error::new(format!("{key}: {error}"))
-        })?;
-        return Ok(Selection::Forward(forward));
+        return configured_forward(&text, from).map(Selection::Forward);
     }
-    let Some((text, _)) = store else {
-        return Ok(match server()? {
+    match store {
+        Some((text, _)) => given(&text, config),
+        None => Ok(match server(config)? {
             Some(server) => on_server(server, None),
             None => Selection::Local(config::default_store_path()?),
-        });
-    };
-    if Forward::is_forward(&text) {
+        }),
+    }
+}
+
+/// The forward `text` from `CASES_FORWARD` or the config file's `forward`,
+/// as `from` says, which an error names.
+fn configured_forward(text: &str, from: &str) -> Result<Forward, Error> {
+    text.parse().map_err(|error: Error| {
+        let key = if from == "env" {
+            config::FORWARD_ENV
+        } else {
+            "the config file's forward"
+        };
+        Error::new(format!("{key}: {error}"))
+    })
+}
+
+/// The store `text` gives, read in ST-11's order, as [`select`] says.
+fn given(text: &str, config: &Config) -> Result<Selection, Error> {
+    if Forward::is_forward(text) {
         return Ok(Selection::Forward(text.parse()?));
     }
-    if let Some(selection) = one_off(&text)? {
+    if let Some(selection) = one_off(text)? {
         return Ok(selection);
     }
-    if config::is_path(&text) {
-        return Ok(Selection::Local(config::expand_home(&text)));
+    if config::is_path(text) {
+        return Ok(Selection::Local(config::expand_home(text)));
     }
-    Ok(match server()? {
-        Some(server) => on_server(server, Some(&text)),
-        None => Selection::Local(config::expand_home(&text)),
+    Ok(match server(config)? {
+        Some(server) => on_server(server, Some(text)),
+        None => Selection::Local(config::expand_home(text)),
     })
 }
 
