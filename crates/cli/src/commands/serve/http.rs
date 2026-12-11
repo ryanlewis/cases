@@ -15,7 +15,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, Sleep};
 
@@ -49,7 +49,7 @@ impl Timeouts {
 /// answered, and those still open after the grace period are closed.
 /// Gives how many were closed that way.
 pub(crate) async fn serve(
-    listener: TcpListener,
+    listener: impl Accept,
     router: Router,
     timeouts: Timeouts,
     stop: impl Future<Output = ()>,
@@ -64,10 +64,11 @@ pub(crate) async fn serve(
     let mut stop = std::pin::pin!(stop);
     loop {
         tokio::select! {
+            biased;
             () = &mut stop => break,
             accepted = listener.accept() => {
                 let stream = match accepted {
-                    Ok((stream, _)) => stream,
+                    Ok(stream) => stream,
                     Err(error) => {
                         if stopped_during_pause(&error, &mut stop).await {
                             break;
@@ -107,6 +108,18 @@ pub(crate) async fn serve(
     left
 }
 
+/// Where serve takes its connections from: a listener, or in tests one
+/// whose accepts fail.
+pub(crate) trait Accept {
+    fn accept(&self) -> impl Future<Output = io::Result<TcpStream>>;
+}
+
+impl Accept for TcpListener {
+    async fn accept(&self) -> io::Result<TcpStream> {
+        TcpListener::accept(self).await.map(|(stream, _)| stream)
+    }
+}
+
 /// Waits after a failed accept as [`pause_after`] does, unless `stop` is
 /// done first: a stop is not held up by the pause. Gives whether it was.
 async fn stopped_during_pause<F: Future<Output = ()>>(
@@ -114,6 +127,7 @@ async fn stopped_during_pause<F: Future<Output = ()>>(
     stop: &mut Pin<&mut F>,
 ) -> bool {
     tokio::select! {
+        biased;
         () = stop => true,
         () = pause_after(error) => false,
     }
@@ -321,5 +335,35 @@ mod tests {
         let started = Instant::now();
         assert!(!stopped_during_pause(&out_of_descriptors, &mut stop).await);
         assert_eq!(started.elapsed(), Duration::from_secs(1));
+    }
+
+    /// A listener out of file descriptors, whose every accept fails.
+    struct OutOfDescriptors;
+
+    impl Accept for OutOfDescriptors {
+        fn accept(&self) -> impl Future<Output = io::Result<TcpStream>> {
+            // EMFILE, "too many open files", on Linux and macOS.
+            std::future::ready(Err(io::Error::from_raw_os_error(24)))
+        }
+    }
+
+    /// serve stops when it is told to, not when the pause after a failed
+    /// accept is over.
+    #[tokio::test(start_paused = true)]
+    async fn serve_stops_during_the_pause_after_a_failed_accept() {
+        // An async block, as serve's own stop is: polled again once done,
+        // it panics, so serve must not go round again.
+        let stop = async { tokio::time::sleep(Duration::from_millis(100)).await };
+        let started = Instant::now();
+        let left = serve(
+            OutOfDescriptors,
+            Router::new(),
+            Timeouts::SERVE,
+            stop,
+            || {},
+        )
+        .await;
+        assert_eq!(left, 0);
+        assert_eq!(started.elapsed(), Duration::from_millis(100));
     }
 }
