@@ -886,6 +886,72 @@ impl Pipe {
 mod tests {
     use super::*;
 
+    /// A reader that gives what it is told to, read by read, then its end.
+    struct Script(VecDeque<io::Result<&'static [u8]>>);
+
+    impl Read for Script {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.pop_front() {
+                None => Ok(0),
+                Some(Ok(bytes)) => {
+                    buf[..bytes.len()].copy_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+                Some(Err(error)) => Err(error),
+            }
+        }
+    }
+
+    fn failed(kind: io::ErrorKind) -> io::Result<&'static [u8]> {
+        Err(io::Error::from(kind))
+    }
+
+    #[test]
+    fn a_stdout_read_that_fails_is_sent_and_ends_the_reading() {
+        let mut stdout = Script(
+            [
+                Ok(&b"HTTP"[..]),
+                failed(io::ErrorKind::Other),
+                Ok(&b"more"[..]),
+            ]
+            .into(),
+        );
+        let (send, got) = mpsc::channel();
+        read_stdout(&mut stdout, &send);
+        drop(send);
+        let got: Vec<_> = got
+            .iter()
+            .map(|chunk| chunk.map_err(|e| e.kind()))
+            .collect();
+        assert_eq!(got, [Ok(b"HTTP".to_vec()), Err(io::ErrorKind::Other)]);
+    }
+
+    #[test]
+    fn stdout_nobody_takes_is_not_read_on() {
+        let mut stdout = Script([Ok(&b"HTTP"[..]), Ok(&b"more"[..])].into());
+        let (send, got) = mpsc::channel();
+        drop(got);
+        read_stdout(&mut stdout, &send);
+        assert_eq!(stdout.0.len(), 1);
+    }
+
+    #[test]
+    fn stderr_is_kept_past_an_interrupted_read_and_up_to_a_failed_one() {
+        let kept = Mutex::new(Vec::new());
+        let mut stderr = Script(
+            [
+                Ok(&b"no "[..]),
+                failed(io::ErrorKind::Interrupted),
+                Ok(&b"such host"[..]),
+                failed(io::ErrorKind::Other),
+                Ok(&b" and more"[..]),
+            ]
+            .into(),
+        );
+        keep_stderr(&mut stderr, &kept);
+        assert_eq!(kept.into_inner().unwrap(), b"no such host");
+    }
+
     /// A write not done in time holds the child's stdin on its thread, so
     /// the child cannot see it close: it is killed, with no grace in which
     /// it could yet read what the request's caller has given up on.
