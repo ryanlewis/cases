@@ -169,10 +169,8 @@ type Read = (
 /// The keys the file at `path` sets, or why it cannot be used. A file that is
 /// not there sets none.
 fn read(path: &Path) -> Result<Read, String> {
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Read::default()),
-        Err(error) => return Err(format!("cannot read: {error}")),
+    let Some(text) = text_of(path)? else {
+        return Ok(Read::default());
     };
     let table: toml::Table = text
         .parse()
@@ -180,15 +178,7 @@ fn read(path: &Path) -> Result<Read, String> {
     let mut values = BTreeMap::new();
     let mut lists = BTreeMap::new();
     for (name, value) in table {
-        let Some(key) = KEYS.into_iter().find(|key| *key == name) else {
-            return Err(format!(
-                "unknown key {name:?} (valid keys: {})",
-                KEYS.into_iter()
-                    .filter(|key| is_shown(key))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ));
-        };
+        let key = key(&name)?;
         if LIST_KEYS.contains(&key) {
             let items = list(key, value)?;
             if !items.is_empty() {
@@ -197,28 +187,51 @@ fn read(path: &Path) -> Result<Read, String> {
             }
             continue;
         }
-        let value = match value {
-            toml::Value::String(text) if key == BOOL_KEY && text != "true" && text != "false" => {
-                return Err(format!("key {key:?} must be true or false, got {text:?}"));
-            }
-            toml::Value::String(text) => text,
-            toml::Value::Boolean(value) if key == BOOL_KEY => value.to_string(),
-            other if key == BOOL_KEY => {
-                return Err(format!(
-                    "key {key:?} must be a boolean or a string, got {}",
-                    type_name(&other)
-                ));
-            }
-            other => {
-                return Err(format!(
-                    "key {key:?} must be a string, got {}",
-                    type_name(&other)
-                ));
-            }
-        };
-        values.insert(key, value);
+        values.insert(key, scalar(key, value)?);
     }
     Ok((values, lists))
+}
+
+/// The text of the file at `path`, or `None` when it is not there.
+fn text_of(path: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("cannot read: {error}")),
+    }
+}
+
+/// The key `name` names, or why it is none: the error lists the keys.
+fn key(name: &str) -> Result<&'static str, String> {
+    KEYS.into_iter().find(|key| *key == name).ok_or_else(|| {
+        format!(
+            "unknown key {name:?} (valid keys: {})",
+            KEYS.into_iter()
+                .filter(|key| is_shown(key))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })
+}
+
+/// The value of the key `key`, which is not a list: a string, or for the
+/// key that is on or off, a boolean or "true" or "false".
+fn scalar(key: &str, value: toml::Value) -> Result<String, String> {
+    match value {
+        toml::Value::String(text) if key == BOOL_KEY && text != "true" && text != "false" => {
+            Err(format!("key {key:?} must be true or false, got {text:?}"))
+        }
+        toml::Value::String(text) => Ok(text),
+        toml::Value::Boolean(value) if key == BOOL_KEY => Ok(value.to_string()),
+        other if key == BOOL_KEY => Err(format!(
+            "key {key:?} must be a boolean or a string, got {}",
+            type_name(&other)
+        )),
+        other => Err(format!(
+            "key {key:?} must be a string, got {}",
+            type_name(&other)
+        )),
+    }
 }
 
 /// The items of the list key `key`: an array of strings, each trimmed and

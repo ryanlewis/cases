@@ -41,7 +41,7 @@ mod tests {
 
     use super::*;
     use crate::key::RowId;
-    use crate::testing::{create, note, scratch, sql};
+    use crate::testing::{create, not_utf8, note, scratch, sql};
 
     thread_local! {
         /// How many cases the reads of a [`counting`] poller have given,
@@ -152,6 +152,34 @@ mod tests {
         assert!(cases.values().all(Result::is_ok));
         assert_eq!(cases.len(), MANY + 1);
         assert_eq!(folds(), 2 * MANY + 1, "the changed cases");
+    }
+
+    /// A poll reads data that is not UTF-8 with U+FFFD, and the case folds;
+    /// an `author` or `event` that is not UTF-8 fails the poll.
+    #[test]
+    fn a_poll_reads_rows_that_are_not_utf8_as_the_store_does() {
+        let (_dir, db) = scratch();
+        let key = create(&db);
+        let mut poller = db.poller();
+        poller.poll().unwrap();
+        note(&db, key);
+        not_utf8(&db, key, "data");
+        let cases = poller.poll().unwrap();
+        let case = cases[&key].as_ref().unwrap();
+        assert_eq!(case.revision(), 2);
+        assert!(case.problems().is_empty(), "{:?}", case.problems());
+        assert_eq!(case.events()[1].data, "{\"body\":\"\u{fffd}\"}");
+
+        for column in ["author", "event"] {
+            let (_dir, db) = scratch();
+            let key = create(&db);
+            let mut poller = db.poller();
+            poller.poll().unwrap();
+            note(&db, key);
+            not_utf8(&db, key, column);
+            let poll = poller.poll().map(Cases::len);
+            assert!(matches!(poll, Err(Error::Sqlite(_))), "{column}: {poll:?}");
+        }
     }
 
     /// A poll that fails forgets the version it read at, and the next poll
