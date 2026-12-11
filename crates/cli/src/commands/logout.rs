@@ -372,6 +372,8 @@ mod tests {
                     error.starts_with(&format!("{} cannot be read: ", file.display())),
                     "{error}"
                 );
+            } else {
+                eprintln!("skipped: this user can open a file of mode 000");
             }
             assert!(file.exists());
         }

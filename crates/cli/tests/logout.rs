@@ -747,14 +747,14 @@ fn logout_file_refuses_what_is_not_a_token_file() {
     assert!(home.revoked(&token));
 }
 
-/// The config file's token-file names the file removed: it says so, by
-/// the config file's name for it.
+/// The config file's token-file names the file removed, spelled from the
+/// home directory: it says the config still names it. Naming another
+/// file, it says nothing.
 #[test]
 fn logout_file_names_the_config_file_s_token_file_when_it_removes_it() {
     let home = Home::new();
-    let file = home.token_file("agent.token", TOKEN);
-    home.env
-        .config(&format!("token-file = \"{}\"\n", file.display()));
+    let file = home.token_file("home/agent.token", TOKEN);
+    home.env.config("token-file = \"~/agent.token\"\n");
     let out = home.run(&["logout", "--file", file.to_str().unwrap(), "--forget"]);
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(
@@ -766,6 +766,11 @@ fn logout_file_names_the_config_file_s_token_file_when_it_removes_it() {
         )
     );
     assert!(!file.exists());
+
+    let other = home.token_file("other.token", TOKEN);
+    let out = home.run(&["logout", "--file", other.to_str().unwrap(), "--forget"]);
+    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
+    assert!(!other.exists());
 }
 
 #[test]
