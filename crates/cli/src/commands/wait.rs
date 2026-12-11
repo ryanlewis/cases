@@ -802,12 +802,14 @@ impl Asked<'_> {
             // whom it is sent to or who took it, not by the filters.
             if case.kind() == Kind::Message {
                 if let Some(listening) = listening {
-                    if listening.is_unknown(*key) {
+                    if listening.is_unknown(*key) || listening.moved_on(*key, case) {
                         // Its key is owed already, as one that may be picked
                         // up, since the pickup went unknown; the far side's
                         // locks are checked first. Still sent, it stays
                         // owed so until the take again: the pickup may land
-                        // yet.
+                        // yet. A later read that finds it moved on, not to a
+                        // pickup by this wait's name, settles it here: owed
+                        // no more.
                         let writing = self.far.map(FarLocks::write).transpose()?;
                         let turn = listening.recovered(*key, case);
                         if let Some(turn) = turn {
@@ -832,6 +834,15 @@ impl Asked<'_> {
                         {
                             owed.forget(*key);
                         }
+                    }
+                    // One left to be named at the end, as a pickup by this
+                    // wait's name may have taken it, or named already, is
+                    // not printed, nor is a withdraw of it: the agent never
+                    // saw it.
+                    if (listening.is_retrying(*key) && case.state() != State::Sent)
+                        || listening.named.borrow().contains(key)
+                    {
+                        continue;
                     }
                     if self.mood.linger().is_some()
                         && case.state() == State::Sent
@@ -1470,8 +1481,14 @@ struct Listening<'a> {
     /// named on stderr.
     unknown: RefCell<HashMap<Key, (u64, String)>>,
     /// The messages a read found still sent after an unknown pickup, which
-    /// the write may yet land on: a retake refused as stale reads back.
-    retrying: RefCell<HashSet<Key>>,
+    /// the write may yet land on: by key, as in `unknown`. A read that finds
+    /// it landed, or a retake refused as stale, reads it back; those still
+    /// here when it ends are named on stderr.
+    retrying: RefCell<HashMap<Key, (u64, String)>>,
+    /// The messages named on stderr as ones that may be picked up, as a
+    /// read found them moved on past a pickup of unknown outcome: none is
+    /// printed after, nor a withdraw of it.
+    named: RefCell<HashSet<Key>>,
     /// What it has to say on stderr from a write under a pickup wait's
     /// locks on the far side, said once the write is over (see
     /// [`Listening::say`]).
@@ -1482,6 +1499,20 @@ struct Listening<'a> {
     far: Option<&'a FarLocks>,
 }
 
+/// What came of a pickup of a message written at a revision, by the row
+/// stored at it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Landed {
+    /// None yet: the message is still at that revision, and the pickup may
+    /// land yet.
+    Not,
+    /// A pickup by this wait's name: the pickup itself, or another wait's
+    /// by the same name, as no read can tell them apart.
+    ByName,
+    /// Any other row: it came first, and the pickup can land no more.
+    Other,
+}
+
 impl Drop for Listening<'_> {
     fn drop(&mut self) {
         self.say();
@@ -1489,7 +1520,8 @@ impl Drop for Listening<'_> {
         // or at the signal, as owed still. The signal lets go of the locks
         // before it takes this.
         let mut owed = self.far.map(FarLocks::owed);
-        for (key, (_, why)) in self.unknown.borrow().iter() {
+        let (unknown, retrying) = (self.unknown.borrow(), self.retrying.borrow());
+        for (key, (_, why)) in unknown.iter().chain(retrying.iter()) {
             warn_unsettled(*key, why);
             if let Some(owed) = &mut owed {
                 owed.forget(*key);
@@ -1534,7 +1566,8 @@ impl<'a> Listening<'a> {
             given: HashSet::new(),
             due: None,
             unknown: RefCell::new(HashMap::new()),
-            retrying: RefCell::new(HashSet::new()),
+            retrying: RefCell::new(HashMap::new()),
+            named: RefCell::new(HashSet::new()),
             later: RefCell::new(Vec::new()),
             far,
         })
@@ -1552,30 +1585,10 @@ impl<'a> Listening<'a> {
         if self.due.is_some_and(|due| Instant::now() < due) {
             return;
         }
-        let id = match &self.id {
-            Some(id) => id.clone(),
-            None => match (self.new_wait)() {
-                Ok(id) => self.id.insert(id).clone(),
-                Err(error) => {
-                    let message = format!("this wait is not recorded as listening: {error}");
-                    if warned.insert(message.clone()) {
-                        ctx::warn(message);
-                    }
-                    return;
-                }
-            },
+        let Some(id) = self.wait_id(warned) else {
+            return;
         };
-        // The store keeps no doing line for a worker none of whose waits is
-        // listening, so a worker whose records have all lapsed, as they do
-        // when beats fail for longer than [`LAPSE`](cases_core::LAPSE), has
-        // lost the line it was given: its next record gives it again. A
-        // store that cannot be read leaves the workers as they were.
-        if self.doing.is_some()
-            && let Ok(waits) = db.waits()
-        {
-            self.given
-                .retain(|worker| waits.iter().any(|wait| wait.worker == *worker));
-        }
+        self.forget_lapsed(db);
         let mut failed = false;
         for worker in self.workers {
             // The doing line goes on each worker's first record alone, and
@@ -1604,6 +1617,39 @@ impl<'a> Listening<'a> {
         }
         let next = if failed { RETRY } else { HEARTBEAT };
         self.due = Some(Instant::now() + next);
+    }
+
+    /// The id the wait records itself by, made at its first beat. One that
+    /// cannot be made is warned about once, in `warned`, and tried again at
+    /// the next beat.
+    fn wait_id(&mut self, warned: &mut HashSet<String>) -> Option<String> {
+        if self.id.is_none() {
+            match (self.new_wait)() {
+                Ok(id) => self.id = Some(id),
+                Err(error) => {
+                    let message = format!("this wait is not recorded as listening: {error}");
+                    if warned.insert(message.clone()) {
+                        ctx::warn(message);
+                    }
+                }
+            }
+        }
+        self.id.clone()
+    }
+
+    /// Forgets the doing line given to each worker none of whose waits is
+    /// listening in `db`. The store keeps no doing line for such a worker,
+    /// so one whose records have all lapsed, as they do when beats fail for
+    /// longer than [`LAPSE`](cases_core::LAPSE), has lost the line it was
+    /// given: its next record gives it again. A store that cannot be read
+    /// leaves the workers as they were.
+    fn forget_lapsed(&mut self, db: &AnyStore) {
+        if self.doing.is_some()
+            && let Ok(waits) = db.waits()
+        {
+            self.given
+                .retain(|worker| waits.iter().any(|wait| wait.worker == *worker));
+        }
     }
 
     /// The turn `case`, a message, gives this wait, if any: a sent message
@@ -1654,14 +1700,44 @@ impl<'a> Listening<'a> {
     /// `cases pickup` without `--by` writes, is the worker's the message went
     /// to, as its actor is (AG-16).
     fn took(&self, case: &Case) -> bool {
-        case.pickup().is_some_and(|pickup| {
-            let by = if pickup.by.trim().is_empty() {
-                case.worker()
-            } else {
-                pickup.by.as_str()
-            };
-            by == self.by || self.workers.iter().any(|worker| worker == by)
-        })
+        case.pickup()
+            .is_some_and(|pickup| self.by_name(pickup, case))
+    }
+
+    /// Whether `pickup`, of the message `case`, is by this wait's name or
+    /// one of its workers', as [`Listening::took`] says.
+    fn by_name(&self, pickup: &Pickup, case: &Case) -> bool {
+        let by = if pickup.by.trim().is_empty() {
+            case.worker()
+        } else {
+            pickup.by.as_str()
+        };
+        by == self.by || self.workers.iter().any(|worker| worker == by)
+    }
+
+    /// What came of a pickup of the message `case` written at `revision`,
+    /// by the row stored at it (see [`Landed`]).
+    fn pickup_at(&self, revision: u64, case: &Case) -> Landed {
+        let mut seqs: Vec<u64> = case
+            .events()
+            .iter()
+            .map(|event| event.seq)
+            .chain(case.problems().iter().map(|problem| problem.seq))
+            .collect();
+        seqs.sort_unstable();
+        let Some(&seq) = usize::try_from(revision).ok().and_then(|at| seqs.get(at)) else {
+            return Landed::Not;
+        };
+        let event = case.events().iter().find(|event| event.seq == seq);
+        let by_name = event.is_some_and(|event| match &event.record {
+            Record::Pickup(pickup) => self.by_name(pickup, case),
+            _ => false,
+        });
+        if by_name {
+            Landed::ByName
+        } else {
+            Landed::Other
+        }
     }
 
     /// Whether `now`, a message this wait wrote a pickup for at `revision`,
@@ -1684,7 +1760,21 @@ impl<'a> Listening<'a> {
     /// may land yet: a read found it still sent, and no take has settled it
     /// since.
     fn is_retrying(&self, key: Key) -> bool {
-        self.retrying.borrow().contains(&key)
+        self.retrying.borrow().contains_key(&key)
+    }
+
+    /// Whether an earlier pickup of the message `key` that a read found the
+    /// message still sent after is settled as not this wait's, as `case`
+    /// is: another row came first, and it can land no more. One that a
+    /// pickup by this wait's name followed is left to be named as one that
+    /// may be picked up, whatever came after it.
+    fn moved_on(&self, key: Key, case: &Case) -> bool {
+        let revision = self
+            .retrying
+            .borrow()
+            .get(&key)
+            .map(|&(revision, _)| revision);
+        revision.is_some_and(|revision| self.pickup_at(revision, case) == Landed::Other)
     }
 
     /// Whether the outcome of this wait's pickup of the message `key` is
@@ -1698,15 +1788,31 @@ impl<'a> Listening<'a> {
     /// none, the message being as any other, when it is still sent. One
     /// that has moved on past the pickup cannot say, and is to be named on
     /// stderr: that is held for [`Listening::say`], which the caller calls
-    /// once it has no write under the far side's locks on its way.
+    /// once it has no write under the far side's locks on its way. A pickup
+    /// a read found still sent may land later: one that finds the message
+    /// moved on settles it as not this wait's (see
+    /// [`Listening::moved_on`]).
     fn recovered(&self, key: Key, case: &Case) -> Option<Turn> {
-        let (revision, why) = self.unknown.borrow_mut().remove(&key)?;
-        if !self.own_pickup(revision, case) {
-            if case.state() == State::Sent {
-                self.retrying.borrow_mut().insert(key);
-            } else {
-                self.later.borrow_mut().push(unsettled(key, &why));
+        let unknown = self.unknown.borrow_mut().remove(&key);
+        if let Some((revision, why)) = unknown {
+            if !self.own_pickup(revision, case) {
+                // Still at the revision it was written at, it may land
+                // yet. Still sent past it, it can land no more, and the
+                // message is as any other: so an edit settles it, and a
+                // later pickup by this wait's name is not taken for it.
+                if self.pickup_at(revision, case) == Landed::Not {
+                    self.retrying.borrow_mut().insert(key, (revision, why));
+                } else if case.state() != State::Sent {
+                    self.later.borrow_mut().push(unsettled(key, &why));
+                    self.named.borrow_mut().insert(key);
+                }
+                return None;
             }
+        } else {
+            if !self.moved_on(key, case) {
+                return None;
+            }
+            self.retrying.borrow_mut().remove(&key);
             return None;
         }
         Some(Turn {
@@ -1760,28 +1866,41 @@ impl<'a> Listening<'a> {
         let revision = Some(case.revision());
         let taken = write::append(ctx, key, Author::Agent, &record, &writer, revision);
         thread::sleep(WRITE_PAUSE);
-        let turn = |now: Case| Turn {
-            key,
-            case: now,
-            at,
-            fresh: true,
-            taken: true,
+        // Taken, an earlier pickup of it that may land yet is settled.
+        let turn = |now: Case| {
+            self.retrying.borrow_mut().remove(&key);
+            Turn {
+                key,
+                case: now,
+                at,
+                fresh: true,
+                taken: true,
+            }
         };
         match taken {
             Ok(after) => Ok(Some(turn(after))),
             Err(error) if matches!(error.status(), Status::Stale | Status::Transition) => {
-                // Refused because the earlier pickup, of unknown outcome,
-                // landed after a read found the message still sent.
-                if self.retrying.borrow_mut().remove(&key) {
+                // Refused, perhaps because the earlier pickup, of unknown
+                // outcome, landed after a read found the message still
+                // sent: just that is taken; one by this wait's name with
+                // more after it is left to be named, as a read leaves it
+                // (see [`Listening::moved_on`]).
+                if self.is_retrying(key) {
                     match ctx.case(key) {
                         Ok(now) if self.own_pickup(case.revision(), &now) => {
                             return Ok(Some(turn(now)));
                         }
+                        Ok(now) if !self.moved_on(key, &now) => {}
+                        // Another row came first, an edit included: the
+                        // earlier pickup can land no more.
+                        Ok(_) => {
+                            self.retrying.borrow_mut().remove(&key);
+                        }
                         Err(_) => {
+                            self.retrying.borrow_mut().remove(&key);
                             let unknown = (case.revision(), error.to_string());
                             self.unknown.borrow_mut().insert(key, unknown);
                         }
-                        Ok(_) => {}
                     }
                 }
                 Ok(None)
@@ -1794,8 +1913,12 @@ impl<'a> Listening<'a> {
                         return Ok(Some(turn(now)));
                     }
                     // It may land yet, even when a read back says sent.
+                    // An earlier pickup that may land yet was written at
+                    // this revision too, or at one before it, which it can
+                    // land on no more: either lands as the read settles.
                     _ if error.outcome_unknown() => {
                         let unknown = (case.revision(), error.to_string());
+                        self.retrying.borrow_mut().remove(&key);
                         self.unknown.borrow_mut().insert(key, unknown);
                         return Err(error);
                     }
@@ -2245,6 +2368,40 @@ mod tests {
         let turn = listening.recovered(key, &mine).unwrap();
         assert!(turn.taken && turn.fresh && turn.key == key);
         assert!(!listening.is_unknown(key));
+        // Still sent, and then picked up by its name: neither taken nor
+        // settled, as another wait by the same name may have taken it.
+        unknown(1);
+        assert!(listening.recovered(key, &message_to_w9()).is_none());
+        assert!(listening.is_retrying(key));
+        assert!(listening.recovered(key, &message_to_w9()).is_none());
+        assert!(listening.is_retrying(key));
+        assert!(!listening.moved_on(key, &mine));
+        assert!(listening.recovered(key, &mine).is_none());
+        assert!(listening.is_retrying(key));
+        assert!(listening.later.borrow().is_empty());
+        // Then withdrawn: still by its name, and still left.
+        let mut withdrawn = mine.clone();
+        write(
+            &mut withdrawn,
+            Author::Human,
+            &Record::Withdraw(Withdraw::default()),
+        );
+        assert!(!listening.moved_on(key, &withdrawn));
+        listening.retrying.borrow_mut().clear();
+        // Its pickup unknown, and found withdrawn after a pickup by its
+        // name: named, once.
+        unknown(1);
+        assert!(listening.recovered(key, &withdrawn).is_none());
+        assert_eq!(listening.later.take().len(), 1);
+        assert!(listening.named.borrow().contains(&key));
+        // Still sent, and then taken by another: settled, not its own.
+        unknown(1);
+        assert!(listening.recovered(key, &message_to_w9()).is_none());
+        let mut theirs = message_to_w9();
+        write(&mut theirs, Author::Agent, &pickup_by("w8"));
+        assert!(listening.recovered(key, &theirs).is_none());
+        assert!(!listening.is_retrying(key));
+        assert!(listening.later.borrow().is_empty());
     }
 
     /// A failure of a forwarded store.
@@ -2457,6 +2614,7 @@ mod tests {
             due: None,
             unknown: RefCell::default(),
             retrying: RefCell::default(),
+            named: RefCell::default(),
             later: RefCell::default(),
             far: None,
         }

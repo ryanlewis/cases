@@ -131,77 +131,161 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
     // The scope comes from the flag alone, never CASES_STORE or the
     // config, so a token's scope is never set by accident (AC-05).
     let stores = scope(ctx.store_flag.as_deref())?;
-    let file = args
-        .file
-        .as_deref()
-        .map(|path| target_file(path, args.force))
-        .transpose()?;
-    let name = match &args.name {
-        Some(name) => checked_name(name)?,
-        None => default_name(file.as_deref()),
-    };
+    let file = target(args)?;
+    let name = token_name(args.name.as_deref(), file.as_deref())?;
     // Read before the sign-in, so that the token it replaces is known.
     let old = match file {
         Some(_) => None,
         None => stored(&server),
     };
     let signin = Signin::new(server.clone()).with_version(VERSION);
-    let (answer, held) = if args.device {
-        (device(&signin, &name, stores.as_deref())?, None)
-    } else {
-        let (answer, held) = loopback(&signin, &name, stores.as_deref(), args.no_browser)?;
-        (answer, Some(held))
-    };
+    let (answer, held) = sign_in(args, &signin, &name, stores.as_deref())?;
     let client = Client::new(server.clone(), answer.token.clone()).with_version(VERSION);
     let whoami = check(&client, &answer)?;
-    let kept = match &file {
-        Some(path) => {
-            write_token(path, &answer.token, args.force).map_err(|error| {
-                discard(
-                    &client,
-                    &answer,
-                    &format!("{} cannot be written: {error}", path.display()),
-                )
-            })?;
-            None
-        }
-        None => Some(keep(&client, &answer, &whoami)?),
+    let signed_in = SignedIn {
+        client: &client,
+        answer: &answer,
+        whoami: &whoami,
+        held,
     };
+    match &file {
+        Some(path) => to_file(ctx, signed_in, path, args.force)?,
+        None => to_store(ctx, signed_in, &server, old)?,
+    }
+    notes(&server, &ctx.config, file.is_none());
+    Ok(())
+}
+
+/// The file `--file` names, if any, checked as [`target_file`] does.
+fn target(args: &Args) -> Result<Option<PathBuf>, Error> {
+    args.file
+        .as_deref()
+        .map(|path| target_file(path, args.force))
+        .transpose()
+}
+
+/// The token's name: `--name`, checked, else one for this machine, and
+/// the file when it is written to one.
+fn token_name(flag: Option<&str>, file: Option<&Path>) -> Result<String, Error> {
+    match flag {
+        Some(name) => checked_name(name),
+        None => Ok(default_name(file)),
+    }
+}
+
+/// Signs in by the device flow with `--device`, else in the browser, which
+/// is held for the page that says how it ended.
+fn sign_in(
+    args: &Args,
+    signin: &Signin,
+    name: &str,
+    stores: Option<&[String]>,
+) -> Result<(TokenAnswer, Option<Held>), Error> {
+    if args.device {
+        return Ok((device(signin, name, stores)?, None));
+    }
+    let (answer, held) = loopback(signin, name, stores, args.no_browser)?;
+    Ok((answer, Some(held)))
+}
+
+/// A sign-in whose token passed its check.
+struct SignedIn<'a> {
+    client: &'a Client,
+    answer: &'a TokenAnswer,
+    whoami: &'a Whoami,
+    /// The browser held for the page that says how it ended, if any.
+    held: Option<Held>,
+}
+
+/// `login --file`: writes the token to `path`, revoking it when that
+/// fails, and says so.
+fn to_file(ctx: &mut Ctx, signed_in: SignedIn<'_>, path: &Path, force: bool) -> Result<(), Error> {
+    let SignedIn {
+        client,
+        answer,
+        whoami,
+        held,
+    } = signed_in;
+    write_token(path, &answer.token, force).map_err(|error| {
+        discard(
+            client,
+            answer,
+            &format!("{} cannot be written: {error}", path.display()),
+        )
+    })?;
+    signed_in_page(held, whoami);
+    print_written(ctx, path, answer, whoami)
+}
+
+/// `login`: keeps the token, then revokes the one it replaces, `old`, and
+/// says so.
+fn to_store(
+    ctx: &mut Ctx,
+    signed_in: SignedIn<'_>,
+    server: &Server,
+    old: Option<Login>,
+) -> Result<(), Error> {
+    let SignedIn {
+        client,
+        answer,
+        whoami,
+        held,
+    } = signed_in;
+    let place = keep(client, answer, whoami)?;
+    signed_in_page(held, whoami);
+    if let Some(old) = old {
+        revoke_old(server, old, &answer.token);
+    }
+    print_signed_in(ctx, server, &place, answer, whoami)
+}
+
+/// Tells the browser held for a sign-in, if any, that it is signed in.
+fn signed_in_page(held: Option<Held>, whoami: &Whoami) {
     if let Some(held) = held {
         held.finish(Page::SignedIn(whoami.account.handle.clone()));
     }
-    let scope = scope_text(&answer, &whoami);
-    match (&file, kept) {
-        (Some(path), _) => {
-            let path_text = path.display().to_string();
-            let quoted = serde_json::to_string(&path_text).unwrap_or_default();
-            writeln!(
-                ctx.out,
-                "Wrote a token for {} ({}) to {path_text}.\nToken {:?}, for {scope}.\nUse it with \
-                 token-file = {quoted}, or {}.",
-                whoami.account.handle,
-                whoami.account.id,
-                answer.name,
-                config::TOKEN_FILE_ENV
-            )?;
-        }
-        (None, Some(place)) => {
-            if let Some(old) = old {
-                revoke_old(&server, old, &answer.token);
-            }
-            writeln!(
-                ctx.out,
-                "Signed in to {server} as {} ({}).\nToken {:?}, for {scope}, kept in {place}.\n\
-                 Stores: {}.",
-                whoami.account.handle,
-                whoami.account.id,
-                answer.name,
-                stores_text(&whoami)
-            )?;
-        }
-        (None, None) => {}
-    }
-    notes(&server, &ctx.config, file.is_none());
+}
+
+/// What `login --file` prints once the token is written to `path`.
+fn print_written(
+    ctx: &mut Ctx,
+    path: &Path,
+    answer: &TokenAnswer,
+    whoami: &Whoami,
+) -> Result<(), Error> {
+    let scope = scope_text(answer, whoami);
+    let path_text = path.display().to_string();
+    let quoted = serde_json::to_string(&path_text).unwrap_or_default();
+    writeln!(
+        ctx.out,
+        "Wrote a token for {} ({}) to {path_text}.\nToken {:?}, for {scope}.\nUse it with \
+         token-file = {quoted}, or {}.",
+        whoami.account.handle,
+        whoami.account.id,
+        answer.name,
+        config::TOKEN_FILE_ENV
+    )?;
+    Ok(())
+}
+
+/// What `login` prints once the token is kept in `place`.
+fn print_signed_in(
+    ctx: &mut Ctx,
+    server: &Server,
+    place: &Place,
+    answer: &TokenAnswer,
+    whoami: &Whoami,
+) -> Result<(), Error> {
+    let scope = scope_text(answer, whoami);
+    writeln!(
+        ctx.out,
+        "Signed in to {server} as {} ({}).\nToken {:?}, for {scope}, kept in {place}.\n\
+         Stores: {}.",
+        whoami.account.handle,
+        whoami.account.id,
+        answer.name,
+        stores_text(whoami)
+    )?;
     Ok(())
 }
 
@@ -1341,6 +1425,48 @@ mod tests {
         assert!(error.ends_with("is not there: make it first"), "{error}");
         let error = target_file(dir.path(), true).unwrap_err().to_string();
         assert!(error.ends_with("is a directory"), "{error}");
+    }
+
+    /// A path that is none or names no file is refused, and so is one in a
+    /// directory that cannot be read.
+    #[test]
+    fn a_token_file_that_cannot_be_one_is_refused() {
+        let error = target_file(Path::new(""), false).unwrap_err().to_string();
+        assert!(error.starts_with("--file  is not a path: "), "{error}");
+        let error = target_file(Path::new("/"), true).unwrap_err().to_string();
+        assert_eq!(error, "--file / names no file");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            /// Gives the directory its mode back however the test ends, so
+            /// that it can be removed.
+            struct Reopen<'a>(&'a Path);
+            impl Drop for Reopen<'_> {
+                fn drop(&mut self) {
+                    let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o700));
+                }
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let shut = dir.path().join("shut");
+            fs::create_dir(&shut).unwrap();
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+            let _reopen = Reopen(&shut);
+            let path = shut.join("agent.token");
+            // Root reads it anyway: there is then no error to see.
+            if fs::symlink_metadata(&path)
+                .is_err_and(|error| error.kind() != io::ErrorKind::NotFound)
+            {
+                let error = target_file(&path, false).unwrap_err().to_string();
+                assert!(
+                    error.starts_with(&format!("{} cannot be read: ", path.display())),
+                    "{error}"
+                );
+            } else {
+                // Checked by hand then: see STORIES.md, AC-03.
+                eprintln!("skipped: this user can read a directory of mode 000");
+            }
+        }
     }
 
     #[test]
