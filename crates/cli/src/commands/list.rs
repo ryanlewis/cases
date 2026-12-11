@@ -119,38 +119,59 @@ pub(crate) fn inbox_order<C: Borrow<Case>>(
 
 /// Lists the cases: most urgent first, then in the order they were opened.
 pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
-    let mut states = args
-        .states
-        .iter()
-        .map(|state| state.parse::<State>())
-        .collect::<Result<Vec<_>, _>>()?;
-    if states.is_empty() && !args.all {
-        states = WAITING.to_vec();
-    }
+    let states = states(args)?;
     let now = output::now()?;
     let cases = ctx.cases()?;
     for (key, case) in &cases {
         ctx::warn_problems(*key, case);
     }
-    let shown = inbox_order(&cases, |case| {
-        (states.is_empty() || states.contains(&case.state()))
-            && (args.urgencies.is_empty() || args.urgencies.contains(&case.urgency()))
-            && older_than(case, args.older_than, now)
-            && args.filter.matches(case)
-    });
+    let shown = inbox_order(&cases, |case| shows(args, &states, case, now));
 
     if args.count {
         writeln!(ctx.out, "{}", shown.len())?;
         return Ok(());
     }
     if args.json {
-        let actors = ctx.actors()?;
-        let list = shown
-            .iter()
-            .map(|(key, case)| CaseJson::new(*key, case, &actors))
-            .collect::<Result<Vec<_>, _>>()?;
-        return output::json(&mut ctx.out, &Listed { list });
+        return print_json(&shown, ctx);
     }
+    print_table(&shown, now, ctx)
+}
+
+/// The states of `--state`, or with none and no `--all`, [`WAITING`]. Empty
+/// means every state.
+fn states(args: &Args) -> Result<Vec<State>, Error> {
+    let states = args
+        .states
+        .iter()
+        .map(|state| state.parse::<State>())
+        .collect::<Result<Vec<_>, _>>()?;
+    if states.is_empty() && !args.all {
+        return Ok(WAITING.to_vec());
+    }
+    Ok(states)
+}
+
+/// Whether `list` shows `case`: in one of `states`, of the urgencies asked
+/// for, old enough, and matching the filter.
+fn shows(args: &Args, states: &[State], case: &Case, now: Time) -> bool {
+    (states.is_empty() || states.contains(&case.state()))
+        && (args.urgencies.is_empty() || args.urgencies.contains(&case.urgency()))
+        && older_than(case, args.older_than, now)
+        && args.filter.matches(case)
+}
+
+/// `list --json`: the cases shown, with their actors.
+fn print_json(shown: &[&(Key, Case)], ctx: &mut Ctx) -> Result<(), Error> {
+    let actors = ctx.actors()?;
+    let list = shown
+        .iter()
+        .map(|(key, case)| CaseJson::new(*key, case, &actors))
+        .collect::<Result<Vec<_>, _>>()?;
+    output::json(&mut ctx.out, &Listed { list })
+}
+
+/// The cases shown as a table, or "No cases." when there are none.
+fn print_table(shown: &[&(Key, Case)], now: Time, ctx: &mut Ctx) -> Result<(), Error> {
     if shown.is_empty() {
         writeln!(ctx.out, "No cases.")?;
         return Ok(());
