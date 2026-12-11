@@ -818,14 +818,10 @@ impl Asked<'_> {
                         // Named on stderr, when it moved on past the pickup,
                         // with no write under the locks on its way, so that
                         // a stderr nobody reads does not keep a signal from
-                        // letting go of them; and only then owed no more.
+                        // letting go of them. It is owed until the take
+                        // below finds whether it is this wait's.
                         drop(writing);
                         listening.say();
-                        if !listening.is_retrying(*key)
-                            && let Some(far) = self.far
-                        {
-                            far.owed().forget(*key);
-                        }
                     }
                     if self.mood.linger().is_some()
                         && case.state() == State::Sent
