@@ -836,9 +836,12 @@ impl Asked<'_> {
                         }
                     }
                     // One left to be named at the end, as a pickup by this
-                    // wait's name may have taken it, is not printed, nor is
-                    // a withdraw of it: the agent never saw it.
-                    if listening.is_retrying(*key) && case.state() != State::Sent {
+                    // wait's name may have taken it, or named already, is
+                    // not printed, nor is a withdraw of it: the agent never
+                    // saw it.
+                    if (listening.is_retrying(*key) && case.state() != State::Sent)
+                        || listening.named.borrow().contains(key)
+                    {
                         continue;
                     }
                     if self.mood.linger().is_some()
@@ -1479,6 +1482,10 @@ struct Listening<'a> {
     /// it landed, or a retake refused as stale, reads it back; those still
     /// here when it ends are named on stderr.
     retrying: RefCell<HashMap<Key, (u64, String)>>,
+    /// The messages named on stderr as ones that may be picked up, as a
+    /// read found them moved on past a pickup of unknown outcome: none is
+    /// printed after, nor a withdraw of it.
+    named: RefCell<HashSet<Key>>,
     /// What it has to say on stderr from a write under a pickup wait's
     /// locks on the far side, said once the write is over (see
     /// [`Listening::say`]).
@@ -1556,6 +1563,7 @@ impl<'a> Listening<'a> {
             due: None,
             unknown: RefCell::new(HashMap::new()),
             retrying: RefCell::new(HashMap::new()),
+            named: RefCell::new(HashSet::new()),
             later: RefCell::new(Vec::new()),
             far,
         })
@@ -1782,6 +1790,7 @@ impl<'a> Listening<'a> {
                     self.retrying.borrow_mut().insert(key, (revision, why));
                 } else if case.state() != State::Sent {
                     self.later.borrow_mut().push(unsettled(key, &why));
+                    self.named.borrow_mut().insert(key);
                 }
                 return None;
             }
@@ -2364,6 +2373,12 @@ mod tests {
         );
         assert!(!listening.moved_on(key, &withdrawn));
         listening.retrying.borrow_mut().clear();
+        // Its pickup unknown, and found withdrawn after a pickup by its
+        // name: named, once.
+        unknown(1);
+        assert!(listening.recovered(key, &withdrawn).is_none());
+        assert_eq!(listening.later.take().len(), 1);
+        assert!(listening.named.borrow().contains(&key));
         // Still sent, and then taken by another: settled, not its own.
         unknown(1);
         assert!(listening.recovered(key, &message_to_w9()).is_none());
@@ -2583,6 +2598,7 @@ mod tests {
             due: None,
             unknown: RefCell::default(),
             retrying: RefCell::default(),
+            named: RefCell::default(),
             later: RefCell::default(),
             far: None,
         }

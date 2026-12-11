@@ -2278,6 +2278,26 @@ fn a_pickup_applied_before_a_second_try_that_failed_is_named() {
     assert_eq!(out.stderr.matches(&named).count(), 1, "lost: {out:?}");
 }
 
+/// As [`a_pickup_applied_after_the_next_read_said_sent`], with the message
+/// withdrawn after the pickup landed: the wait prints no withdraw of a
+/// message it never printed, and names it.
+#[test]
+fn a_retried_pickup_that_landed_and_was_withdrawn_is_named_not_printed() {
+    let (r, sent, wait) = holding_messages("30s", &["One"]);
+    r.fake.fault_event(Fault::Deferred);
+    for _ in 0..3 {
+        r.fake.fault_after_event(Fault::Status(503));
+    }
+    assert!(soon(Duration::from_secs(25), || rows_of(&r, &sent[0]) == Some(2)));
+    let store = r.ids[0].clone();
+    r.ok(&["--store", &store, "withdraw", &sent[0], "--as", "Ryan"]);
+    let out = Output::from(wait.wait_with_output().unwrap());
+    assert_eq!(rows_of(&r, &sent[0]), Some(3), "{out:?}");
+    assert!(!out.stdout.contains(&sent[0]), "{out:?}");
+    let named = format!("{}: may be picked up, but not printed:", sent[0]);
+    assert_eq!(out.stderr.matches(&named).count(), 1, "{out:?}");
+}
+
 /// Of two messages, the first taken and the second of unknown outcome, the
 /// second is printed or, at the least, named.
 #[test]
