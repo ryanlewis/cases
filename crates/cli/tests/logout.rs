@@ -578,6 +578,48 @@ fn forget_forgets_the_login_and_the_list_with_no_request() {
     );
 }
 
+/// A kept list with no stored login, as a logout that could not remove
+/// the list leaves it, is removed by the next logout; but not while
+/// commands use another token for the server, whose list it may be.
+#[test]
+fn logout_removes_a_list_an_earlier_logout_left() {
+    let mut home = Home::new();
+    let url = home.fake.url();
+    let token = home.mint(None);
+    home.keep_login(&token, Some(ACCOUNT));
+    assert_eq!(home.run(&["login", "status"]).code, 0);
+    fs::remove_file(home.credentials()).unwrap();
+    assert!(home.kept_list().exists());
+
+    home.env.set("CASES_TOKEN", TOKEN);
+    let out = home.run(&["logout"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(home.kept_list().exists());
+    home.env.unset("CASES_TOKEN");
+
+    let before = home.fake.requests().len();
+    let out = home.run(&["logout"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(
+        out.stdout,
+        format!(
+            "Not signed in to {url}: removed the account's kept list of stores, which an \
+             earlier logout left.\n"
+        )
+    );
+    assert_eq!(out.stderr, "");
+    assert!(!home.kept_list().exists());
+    assert_eq!(home.fake.requests().len(), before);
+
+    // Nothing left: as before.
+    let out = home.run(&["logout"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert_eq!(
+        out.stderr,
+        format!("Error: not signed in to {url}: there is no stored login\n")
+    );
+}
+
 #[test]
 fn logout_never_touches_cases_token_or_a_token_file() {
     let mut home = Home::new();
