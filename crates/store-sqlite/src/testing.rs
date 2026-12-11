@@ -64,15 +64,16 @@ pub(crate) fn count(db: &Db, table: &str) -> i64 {
 /// of the case's second row: in `data`, the bytes of `{"body":"<ff>"}`; in
 /// `author` or `event`, the byte ff.
 pub(crate) fn not_utf8(db: &Db, key: Key, column: &str) {
-    let value = if column == "data" {
-        "x'7b22626f6479223a22ff227d'"
-    } else {
-        "CAST(x'ff' AS TEXT)"
+    let value = match column {
+        "data" => "x'7b22626f6479223a22ff227d'",
+        "author" | "event" => "CAST(x'ff' AS TEXT)",
+        _ => panic!("no column {column} to put bytes in"),
     };
-    sql(db)
+    let changed = sql(db)
         .execute(
             &format!("UPDATE events SET {column} = {value} WHERE case_key = ?1 AND seq = 2"),
             [key.sql()],
         )
         .unwrap();
+    assert_eq!(changed, 1, "no second row of {key:?}");
 }

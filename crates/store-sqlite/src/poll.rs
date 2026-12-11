@@ -168,6 +168,7 @@ mod tests {
         let case = cases[&key].as_ref().unwrap();
         assert_eq!(case.revision(), 2);
         assert!(case.problems().is_empty(), "{:?}", case.problems());
+        assert_eq!(case.events()[1].data, "{\"body\":\"\u{fffd}\"}");
 
         for column in ["author", "event"] {
             let (_dir, db) = scratch();
