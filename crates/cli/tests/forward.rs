@@ -728,13 +728,22 @@ fn wait_through_drops(drops: usize) -> (Forwarding, Output) {
     );
     // Its locks were taken on the far side, over the spared connection:
     // their file is there, emptied as they were let go.
-    let locks = fs::read_dir(f.far.with_file_name("far.db-waits")).unwrap();
-    assert!(locks.flatten().any(|entry| {
-        entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with("worker-lead-")
-    }));
+    let lock = fs::read_dir(f.far.with_file_name("far.db-waits"))
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("worker-lead-")
+        })
+        .expect("no lock file for worker lead")
+        .path();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !fs::read_to_string(&lock).unwrap().is_empty() {
+        assert!(Instant::now() < until, "the lock file was not emptied");
+        thread::sleep(Duration::from_millis(50));
+    }
     (f, waited)
 }
 

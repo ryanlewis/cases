@@ -112,11 +112,14 @@ pub(crate) fn take(store: &Path, scopes: &[Scope]) -> Result<Held, Refusal> {
             }
             Err(TryLockError::Error(error)) => return Err(failed(error)),
         }
-        file.set_len(0)
+        let said = file
+            .set_len(0)
             .and_then(|()| file.seek(SeekFrom::Start(0)))
-            .and_then(|_| say_holder(&mut file, process::id(), &started))
-            .map_err(failed)?;
+            .and_then(|_| say_holder(&mut file, process::id(), &started));
+        // Held before a failure to say so is given, so that it is emptied
+        // as it is let go.
         held.files.push(file);
+        said.map_err(failed)?;
     }
     Ok(held)
 }
