@@ -27,7 +27,7 @@ use crate::commands::write;
 use crate::ctx::{self, Ctx};
 use crate::duration;
 use crate::error::{Error, Status};
-use crate::forward::FarLocks;
+use crate::forward::{FarLocks, Writing};
 use crate::output::{self, Actors, CaseJson};
 use crate::store::{AnyStore, Failure, HOLD_MAX, Poller};
 
@@ -605,7 +605,7 @@ fn wait(
     let mut first = None;
     let mut warned = HashSet::new();
     let mut unfolded = HashMap::new();
-    let mut listening = Listening::of(args);
+    let mut listening = Listening::of(args, far);
     // The messages this wait took: a later read finds them picked up, so
     // they are kept here until the wait gives its cases.
     let mut taken: Vec<Turn> = Vec::new();
@@ -803,15 +803,34 @@ impl Asked<'_> {
             if case.kind() == Kind::Message {
                 if let Some(listening) = listening {
                     if listening.is_unknown(*key) {
-                        // Its key is owed already, since the pickup went
-                        // unknown; the far side's locks are checked first.
-                        let _writing = self.far.map(FarLocks::write).transpose()?;
-                        if let Some(turn) = listening.recovered(*key, case) {
+                        // Its key is owed already, as one that may be picked
+                        // up, since the pickup went unknown; the far side's
+                        // locks are checked first. Still sent, it stays
+                        // owed so until the take again: the pickup may land
+                        // yet.
+                        let writing = self.far.map(FarLocks::write).transpose()?;
+                        let turn = listening.recovered(*key, case);
+                        if let Some(turn) = turn {
+                            owe(writing.as_ref(), listening, *key, true);
                             taken.push(turn);
                             continue;
                         }
-                        if let Some(far) = self.far {
-                            far.owed().retain(|owed| owed != key);
+                        // Named on stderr, when it moved on past the pickup,
+                        // with no write under the locks on its way, so that
+                        // a stderr nobody reads does not keep a signal from
+                        // letting go of them. Named, it is owed no more,
+                        // even when the locks lapse before the take below;
+                        // still sent, it is owed until that take settles it.
+                        drop(writing);
+                        // Held while it names it, so that a signal names it
+                        // once: here, or at the signal, as owed still. The
+                        // signal lets go of the locks before it takes this.
+                        let mut owed = self.far.map(FarLocks::owed);
+                        listening.say();
+                        if !listening.is_retrying(*key)
+                            && let Some(owed) = &mut owed
+                        {
+                            owed.forget(*key);
                         }
                     }
                     if self.mood.linger().is_some()
@@ -822,22 +841,17 @@ impl Asked<'_> {
                         continue;
                     }
                     let writing = self.far.map(FarLocks::write).transpose()?;
-                    if let Some(turn) =
-                        listening.message(self.ctx, first, self.since, *key, case, warned)
-                    {
+                    let turn = listening.message(self.ctx, first, self.since, *key, case, warned);
+                    let took = turn.as_ref().is_some_and(|turn| turn.taken);
+                    owe(writing.as_ref(), listening, *key, took);
+                    drop(writing);
+                    listening.say();
+                    if let Some(turn) = turn {
                         if turn.taken {
-                            if let Some(writing) = &writing {
-                                writing.owe(turn.key);
-                            }
                             taken.push(turn);
                         } else {
                             found.withdrawn.push(turn);
                         }
-                    }
-                    if let Some(writing) = &writing
-                        && listening.is_unknown(*key)
-                    {
-                        writing.owe(*key);
                     }
                 }
                 continue;
@@ -888,11 +902,14 @@ impl Asked<'_> {
                 }
             };
             let result = listening.take(self.ctx, key, case, warned);
-            if let Some(writing) = &writing
-                && (listening.is_unknown(key) || matches!(result, Ok(Some(_))))
-            {
-                writing.owe(key);
-            }
+            owe(
+                writing.as_ref(),
+                listening,
+                key,
+                matches!(result, Ok(Some(_))),
+            );
+            drop(writing);
+            listening.say();
             match result {
                 Ok(Some(turn)) => taken.push(turn),
                 Ok(None) => {}
@@ -1441,6 +1458,9 @@ struct Listening<'a> {
     labels: &'a [String],
     kinds: Vec<String>,
     by: &'a str,
+    /// Makes the id it records itself by: [`cases_store_sqlite::new_wait`],
+    /// or in a test one that fails.
+    new_wait: fn() -> Result<String, cases_store_sqlite::Error>,
     doing: Option<&'a str>,
     given: HashSet<&'a str>,
     due: Option<Instant>,
@@ -1452,28 +1472,47 @@ struct Listening<'a> {
     /// The messages a read found still sent after an unknown pickup, which
     /// the write may yet land on: a retake refused as stale reads back.
     retrying: RefCell<HashSet<Key>>,
+    /// What it has to say on stderr from a write under a pickup wait's
+    /// locks on the far side, said once the write is over (see
+    /// [`Listening::say`]).
+    later: RefCell<Vec<String>>,
+    /// A pickup wait's locks on the far side, which owe the messages it
+    /// names on stderr as it ends no more: a signal after does not name
+    /// them again.
+    far: Option<&'a FarLocks>,
 }
 
 impl Drop for Listening<'_> {
     fn drop(&mut self) {
+        self.say();
+        // Held while it names them, so that a signal names each once: here,
+        // or at the signal, as owed still. The signal lets go of the locks
+        // before it takes this.
+        let mut owed = self.far.map(FarLocks::owed);
         for (key, (_, why)) in self.unknown.borrow().iter() {
             warn_unsettled(*key, why);
+            if let Some(owed) = &mut owed {
+                owed.forget(*key);
+            }
         }
     }
 }
 
 /// Names on stderr the message `key`, whose pickup got no answer, `why`.
 fn warn_unsettled(key: Key, why: &str) {
-    ctx::warn(format_args!(
-        "{key}: may be picked up, but not printed: {why}"
-    ));
+    ctx::warn(unsettled(key, why));
+}
+
+/// What names the message `key`, whose pickup got no answer, `why`.
+fn unsettled(key: Key, why: &str) -> String {
+    format!("{key}: may be picked up, but not printed: {why}")
 }
 
 impl<'a> Listening<'a> {
     /// How a wait with `args` listens, if it does. It picks messages up as
     /// its `--by`, or its first `--worker` when `--by` is not given or is
     /// blank, as `--by "$VAR"` is when the variable is not set.
-    fn of(args: &'a Args) -> Option<Listening<'a>> {
+    fn of(args: &'a Args, far: Option<&'a FarLocks>) -> Option<Listening<'a>> {
         let worker = args.filter.workers.first()?;
         listens(args).then(|| Listening {
             id: None,
@@ -1490,11 +1529,14 @@ impl<'a> Listening<'a> {
                 .as_deref()
                 .filter(|by| !by.trim().is_empty())
                 .unwrap_or(worker),
+            new_wait: cases_store_sqlite::new_wait,
             doing: args.doing.as_deref(),
             given: HashSet::new(),
             due: None,
             unknown: RefCell::new(HashMap::new()),
             retrying: RefCell::new(HashSet::new()),
+            later: RefCell::new(Vec::new()),
+            far,
         })
     }
 
@@ -1512,7 +1554,7 @@ impl<'a> Listening<'a> {
         }
         let id = match &self.id {
             Some(id) => id.clone(),
-            None => match cases_store_sqlite::new_wait() {
+            None => match (self.new_wait)() {
                 Ok(id) => self.id.insert(id).clone(),
                 Err(error) => {
                     let message = format!("this wait is not recorded as listening: {error}");
@@ -1629,6 +1671,22 @@ impl<'a> Listening<'a> {
         now.state() == State::PickedUp && now.revision() == revision + 1 && self.took(now)
     }
 
+    /// Says on stderr what it held back while a write was under a pickup
+    /// wait's locks on the far side: a stderr nobody reads would otherwise
+    /// keep a signal from letting go of them.
+    fn say(&self) {
+        for message in self.later.take() {
+            ctx::warn(message);
+        }
+    }
+
+    /// Whether an earlier pickup of the message `key`, of unknown outcome,
+    /// may land yet: a read found it still sent, and no take has settled it
+    /// since.
+    fn is_retrying(&self, key: Key) -> bool {
+        self.retrying.borrow().contains(&key)
+    }
+
     /// Whether the outcome of this wait's pickup of the message `key` is
     /// still unknown.
     fn is_unknown(&self, key: Key) -> bool {
@@ -1638,14 +1696,16 @@ impl<'a> Listening<'a> {
     /// Settles the unknown pickup of the message `key` by `case`, as a read
     /// found it: the turn of the message when the pickup was stored, or
     /// none, the message being as any other, when it is still sent. One
-    /// that has moved on past the pickup cannot say, and is named on stderr.
+    /// that has moved on past the pickup cannot say, and is to be named on
+    /// stderr: that is held for [`Listening::say`], which the caller calls
+    /// once it has no write under the far side's locks on its way.
     fn recovered(&self, key: Key, case: &Case) -> Option<Turn> {
         let (revision, why) = self.unknown.borrow_mut().remove(&key)?;
         if !self.own_pickup(revision, case) {
             if case.state() == State::Sent {
                 self.retrying.borrow_mut().insert(key);
             } else {
-                warn_unsettled(key, &why);
+                self.later.borrow_mut().push(unsettled(key, &why));
             }
             return None;
         }
@@ -1675,9 +1735,11 @@ impl<'a> Listening<'a> {
     /// it at, as this wait's name, and gives the turn of the message as it
     /// is after, or `None` when another session took it first or the human
     /// edited or withdrew it since the read. Only a failure of another sort
-    /// is said, on stderr, and once in the wait, in `warned`: a store that
-    /// cannot be written would otherwise say it at every read. An edited
-    /// message is taken at its new revision on the next read.
+    /// is to be said on stderr, and once in the wait, in `warned`: a store
+    /// that cannot be written would otherwise say it at every read. That is
+    /// held for [`Listening::say`], which the caller calls once it has no
+    /// write under the far side's locks on its way. An edited message is
+    /// taken at its new revision on the next read.
     ///
     /// # Errors
     ///
@@ -1741,7 +1803,7 @@ impl<'a> Listening<'a> {
                 }
                 let message = format!("{key}: not taken: {error}");
                 if warned.insert(message.clone()) {
-                    ctx::warn(message);
+                    self.later.borrow_mut().push(message);
                 }
                 Err(error)
             }
@@ -1848,11 +1910,26 @@ fn warn_lost(picked: Option<Key>, unprinted: Vec<Key>, why: &str) {
     }
 }
 
+/// Owes the far side, under `writing`, for the message `key` after a take
+/// of it, or a read that settles an earlier one: as picked up when the wait
+/// `took` it; as one that may be when the pickup's outcome is unknown, or
+/// an earlier pickup of it may land yet; and for nothing otherwise.
+fn owe(writing: Option<&Writing>, listening: &Listening, key: Key, took: bool) {
+    let Some(writing) = writing else { return };
+    if took {
+        writing.owe(key);
+    } else if listening.is_unknown(key) || listening.is_retrying(key) {
+        writing.owe_unsure(key);
+    } else {
+        writing.forget(key);
+    }
+}
+
 /// Marks the case `key` as no longer owed to the far side, `far`, once its
 /// line is out.
 fn settle(far: Option<&FarLocks>, key: Key) {
     if let Some(mut owed) = far.map(FarLocks::owed) {
-        owed.retain(|owed| *owed != key);
+        owed.forget(key);
     }
 }
 
@@ -1894,10 +1971,21 @@ fn pick_up_under(ctx: &Ctx, by: &str, turn: &mut Turn, far: Option<&FarLocks>) -
         }
         Ok(writing) => {
             let picked = pick_up(ctx, by, turn);
-            if picked && let Some(writing) = writing {
+            if picked.is_ok()
+                && let Some(writing) = &writing
+            {
                 writing.owe(turn.key);
             }
-            picked
+            // Said with no write under the locks on its way, so that a
+            // stderr nobody reads does not keep a signal from letting go.
+            drop(writing);
+            match picked {
+                Ok(()) => true,
+                Err(error) => {
+                    ctx::warn(format_args!("{}: not picked up: {error}", turn.key));
+                    false
+                }
+            }
         }
     }
 }
@@ -2013,26 +2101,20 @@ fn line(
 
 /// Picks up the answered case of `turn`, as the case's worker, at the
 /// revision wait read it at, so that wait never picks up an answer other
-/// than the one it read (AG-05, AG-12), and says whether it did. A case not
-/// picked up, because another event landed first or for any other reason, is
-/// left as read, and why goes to stderr, with the state a case that changed
-/// is in now.
-fn pick_up(ctx: &Ctx, by: &str, turn: &mut Turn) -> bool {
+/// than the one it read (AG-05, AG-12).
+///
+/// # Errors
+///
+/// Why it was not picked up, because another event landed first or for any
+/// other reason: the case is left as read.
+fn pick_up(ctx: &Ctx, by: &str, turn: &mut Turn) -> Result<(), Error> {
     let mut pickup = Pickup::default();
     by.clone_into(&mut pickup.by);
     let writer = write::agent_of(&turn.case);
     let record = Record::Pickup(pickup);
     let revision = Some(turn.case.revision());
-    let picked = match write::append(ctx, turn.key, Author::Agent, &record, &writer, revision) {
-        Ok(case) => {
-            turn.case = case;
-            true
-        }
-        Err(error) => {
-            ctx::warn(format_args!("{}: not picked up: {error}", turn.key));
-            false
-        }
-    };
+    let picked = write::append(ctx, turn.key, Author::Agent, &record, &writer, revision)
+        .map(|case| turn.case = case);
     thread::sleep(WRITE_PAUSE);
     picked
 }
@@ -2120,7 +2202,7 @@ mod tests {
     #[test]
     fn only_the_wait_s_own_next_write_counts_as_its_pickup() {
         let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
-        let listening = Listening::of(&args).unwrap();
+        let listening = Listening::of(&args, None).unwrap();
         let mut mine = message_to_w9();
         write(&mut mine, Author::Agent, &pickup_by("w9"));
         assert_eq!(mine.revision(), 2);
@@ -2146,7 +2228,7 @@ mod tests {
     #[test]
     fn a_read_settles_an_unknown_pickup() {
         let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
-        let listening = Listening::of(&args).unwrap();
+        let listening = Listening::of(&args, None).unwrap();
         let key = Key::new(7).unwrap();
         let unknown = |revision: u64| {
             let why = String::new();
@@ -2369,11 +2451,14 @@ mod tests {
             labels,
             kinds: vec!["message".into()],
             by: &workers[0],
+            new_wait: cases_store_sqlite::new_wait,
             doing,
             given: HashSet::new(),
             due: None,
             unknown: RefCell::default(),
             retrying: RefCell::default(),
+            later: RefCell::default(),
+            far: None,
         }
     }
 
@@ -2578,6 +2663,40 @@ mod tests {
         assert_eq!(doing_of(&db, "ada"), None);
         assert_eq!(doing_of(&db, "bo"), None);
         assert!(listening.due.unwrap() > Instant::now() + RETRY / 2);
+    }
+
+    /// A wait that cannot make the id it records itself by is not recorded,
+    /// says so once however many beats meet it, and tries again at the next
+    /// beat: a beat that makes it records the wait (ST-16).
+    #[test]
+    fn a_wait_that_cannot_make_its_id_says_so_once_and_tries_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(AtomicI64::new(100));
+        let db = clocked(&dir.path().join("cases.db"), &clock);
+        make(&db);
+        let workers = ["ada".to_owned()];
+        let mut listening = listening(&workers, &[], None);
+        listening.new_wait = || {
+            Err(cases_store_sqlite::Error::Io(std::io::Error::other(
+                "no randomness",
+            )))
+        };
+        let mut warned = HashSet::new();
+
+        listening.beat(&db, &mut warned);
+        listening.beat(&db, &mut warned);
+        assert_eq!(
+            warned.iter().collect::<Vec<_>>(),
+            ["this wait is not recorded as listening: no randomness"]
+        );
+        assert!(listening.id.is_none());
+        assert!(listening.due.is_none(), "{:?}", listening.due);
+        assert!(heard(&db).is_empty());
+
+        listening.new_wait = cases_store_sqlite::new_wait;
+        listening.beat(&db, &mut warned);
+        let id = listening.id.clone().expect("the beat made an id");
+        assert_eq!(heard(&db), [("ada".to_owned(), id, at(100))]);
     }
 
     /// A record that lapses takes the worker's doing line with it, as the
