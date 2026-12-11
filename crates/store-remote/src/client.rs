@@ -667,7 +667,7 @@ impl Client {
         let timeout = self.within_deadline(self.limits.request);
         let sent = hold::now();
         let (status, answer) = pipe
-            .exchange(&request, timeout, self.limits.answer)
+            .exchange(&request, timeout, self.limits.answer, true)
             .map_err(|e| no_answer(&e))?;
         if status == 200 {
             let lease =

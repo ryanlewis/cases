@@ -140,13 +140,7 @@ impl FromStr for Forward {
     type Err = Error;
 
     fn from_str(text: &str) -> Result<Forward, Error> {
-        let bad = |why: &str| {
-            Error::new(format!(
-                "{text:?} is not a forward: {why}; it is ssh://[user@]host[:port], \
-                 exec:<command> for a command that runs cases dial-stdio on the far side, or \
-                 http://host[:port] for a cases serve there"
-            ))
-        };
+        let bad = |why: &str| not_forward(text, why);
         if let Some(command) = exec_command(text) {
             let command = command.trim();
             if command.is_empty() {
@@ -154,62 +148,75 @@ impl FromStr for Forward {
             }
             return Ok(Forward::Exec(command.to_owned()));
         }
-        let rest = match text.split_once("://") {
-            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("ssh") => rest,
+        match text.split_once("://") {
+            Some((scheme, rest)) if scheme.eq_ignore_ascii_case("ssh") => ssh(text, rest),
             Some((scheme, _))
                 if scheme.eq_ignore_ascii_case("https") && !cfg!(feature = "remote") =>
             {
-                return Err(Error::new(format!(
+                Err(Error::new(format!(
                     "{text:?}: this build of cases has no TLS, so it cannot reach an https:// \
                      forward; use http:// to a host on a tailnet, whose WireGuard encrypts it \
                      (tailscale serve --http=PORT on the far side), or a build with the remote \
                      feature"
-                )));
+                )))
             }
             Some((scheme, _))
                 if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
             {
-                return Server::forward(text)
+                Server::forward(text)
                     .map(Forward::Http)
-                    .map_err(|error| bad(&error.to_string()));
+                    .map_err(|error| bad(&error.to_string()))
             }
-            _ => return Err(bad("the scheme is not ssh, exec, http or https")),
-        };
-        let rest = rest.strip_suffix('/').unwrap_or(rest);
-        if rest.contains(['/', '?', '#']) {
-            return Err(bad("it may not have a path, a query or a fragment"));
+            _ => Err(bad("the scheme is not ssh, exec, http or https")),
         }
-        let (user, host) = match rest.rsplit_once('@') {
-            Some((user, host)) => (Some(user), host),
-            None => (None, rest),
-        };
-        if let Some(user) = user
-            && !name(user)
-        {
-            return Err(bad("the user is not one"));
-        }
-        let (host, port) = match host.rsplit_once(':') {
-            Some((host, port)) if !host.starts_with('[') || host.ends_with(']') => {
-                (host, Some(port))
-            }
-            _ => (host, None),
-        };
-        let port = match port {
-            None => None,
-            Some(port) => match port.parse::<u16>() {
-                Ok(port) if port > 0 => Some(port),
-                _ => return Err(bad("the port is not one")),
-            },
-        };
-        if !host_name(host) {
-            return Err(bad("the host is not one"));
-        }
-        Ok(Forward::Ssh {
-            user: user.map(str::to_owned),
-            host: host.to_owned(),
-            port,
-        })
     }
+}
+
+/// The error for `text`, which is not a forward, saying `why`.
+fn not_forward(text: &str, why: &str) -> Error {
+    Error::new(format!(
+        "{text:?} is not a forward: {why}; it is ssh://[user@]host[:port], \
+         exec:<command> for a command that runs cases dial-stdio on the far side, or \
+         http://host[:port] for a cases serve there"
+    ))
+}
+
+/// The ssh forward `text` gives, `rest` being what follows its `ssh://`:
+/// `[user@]host[:port]`, with a `/` after it at most.
+fn ssh(text: &str, rest: &str) -> Result<Forward, Error> {
+    let bad = |why: &str| not_forward(text, why);
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    if rest.contains(['/', '?', '#']) {
+        return Err(bad("it may not have a path, a query or a fragment"));
+    }
+    let (user, host) = match rest.rsplit_once('@') {
+        Some((user, host)) => (Some(user), host),
+        None => (None, rest),
+    };
+    if let Some(user) = user
+        && !name(user)
+    {
+        return Err(bad("the user is not one"));
+    }
+    let (host, port) = match host.rsplit_once(':') {
+        Some((host, port)) if !host.starts_with('[') || host.ends_with(']') => (host, Some(port)),
+        _ => (host, None),
+    };
+    let port = match port {
+        None => None,
+        Some(port) => match port.parse::<u16>() {
+            Ok(port) if port > 0 => Some(port),
+            _ => return Err(bad("the port is not one")),
+        },
+    };
+    if !host_name(host) {
+        return Err(bad("the host is not one"));
+    }
+    Ok(Forward::Ssh {
+        user: user.map(str::to_owned),
+        host: host.to_owned(),
+        port,
+    })
 }
 
 /// Whether `text` is a user's name: letters, digits, `.`, `_` and `-`, not
