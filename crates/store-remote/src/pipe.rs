@@ -303,44 +303,14 @@ impl Pipe {
         let mut stdout = child.stdout.take().ok_or_else(|| no_pipe("stdout"))?;
         let mut stderr = child.stderr.take().ok_or_else(|| no_pipe("stderr"))?;
         let (send, stdout_chunks) = mpsc::channel();
-        thread::spawn(move || {
-            let mut buf = vec![0; 16 * 1024];
-            loop {
-                // A read the child's stdout fails ends the connection, as
-                // its end does: the request is sent again, if it may be.
-                match stdout.read(&mut buf) {
-                    Ok(0) => return,
-                    Ok(n) => {
-                        if send.send(Ok(buf[..n].to_vec())).is_err() {
-                            return;
-                        }
-                    }
-                    Err(error) => {
-                        let _ = send.send(Err(error));
-                        return;
-                    }
-                }
-            }
-        });
+        thread::spawn(move || read_stdout(&mut stdout, &send));
         let kept = Arc::new(Mutex::new(Vec::new()));
         let keeping = Arc::clone(&kept);
         let (ending, stderr_ended) = mpsc::channel::<()>();
         thread::spawn(move || {
             // Dropped when the thread ends, which tells `closed` so.
             let _ending = ending;
-            let mut buf = [0; 1024];
-            loop {
-                let n = match stderr.read(&mut buf) {
-                    Ok(0) => return,
-                    Ok(n) => n,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => return,
-                };
-                let mut kept = keeping.lock().unwrap_or_else(PoisonError::into_inner);
-                kept.extend_from_slice(&buf[..n]);
-                let over = kept.len().saturating_sub(STDERR_KEPT);
-                kept.drain(..over);
-            }
+            keep_stderr(&mut stderr, &keeping);
         });
         Ok(Pipe {
             dial: Arc::clone(dial),
@@ -589,6 +559,45 @@ fn answer_in(got: &[u8], limit: u64) -> Result<Option<(u16, Vec<u8>)>, ureq::Err
         return Ok(None);
     }
     Ok(Some((status, got[start..start + length].to_vec())))
+}
+
+/// Sends what the child's `stdout` gives, chunk by chunk, until it ends or
+/// nobody takes it. A read that fails ends the connection, as its end
+/// does: the request is sent again, if it may be.
+fn read_stdout(stdout: &mut impl Read, send: &Sender<io::Result<Vec<u8>>>) {
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        match stdout.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => {
+                if send.send(Ok(buf[..n].to_vec())).is_err() {
+                    return;
+                }
+            }
+            Err(error) => {
+                let _ = send.send(Err(error));
+                return;
+            }
+        }
+    }
+}
+
+/// Keeps the last [`STDERR_KEPT`] bytes the child's `stderr` gives in
+/// `kept`, until it ends or a read fails other than by being interrupted.
+fn keep_stderr(stderr: &mut impl Read, kept: &Mutex<Vec<u8>>) {
+    let mut buf = [0; 1024];
+    loop {
+        let n = match stderr.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.extend_from_slice(&buf[..n]);
+        let over = kept.len().saturating_sub(STDERR_KEPT);
+        kept.drain(..over);
+    }
 }
 
 /// The status and the body's length the answer's `head` gives, read
@@ -876,6 +885,95 @@ impl Pipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reader that gives what it is told to, read by read, then its end.
+    struct Script(VecDeque<io::Result<&'static [u8]>>);
+
+    impl Read for Script {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.0.pop_front() {
+                None => Ok(0),
+                Some(Ok(bytes)) => {
+                    buf[..bytes.len()].copy_from_slice(bytes);
+                    Ok(bytes.len())
+                }
+                Some(Err(error)) => Err(error),
+            }
+        }
+    }
+
+    fn failed(kind: io::ErrorKind) -> io::Result<&'static [u8]> {
+        Err(io::Error::from(kind))
+    }
+
+    #[test]
+    fn a_stdout_read_that_fails_is_sent_and_ends_the_reading() {
+        let mut stdout = Script(
+            [
+                Ok(&b"HTTP"[..]),
+                failed(io::ErrorKind::Other),
+                Ok(&b"more"[..]),
+            ]
+            .into(),
+        );
+        let (send, got) = mpsc::channel();
+        read_stdout(&mut stdout, &send);
+        drop(send);
+        let got: Vec<_> = got
+            .iter()
+            .map(|chunk| chunk.map_err(|e| e.kind()))
+            .collect();
+        assert_eq!(got, [Ok(b"HTTP".to_vec()), Err(io::ErrorKind::Other)]);
+    }
+
+    #[test]
+    fn stdout_nobody_takes_is_not_read_on() {
+        let mut stdout = Script([Ok(&b"HTTP"[..]), Ok(&b"more"[..])].into());
+        let (send, got) = mpsc::channel();
+        drop(got);
+        read_stdout(&mut stdout, &send);
+        assert_eq!(stdout.0.len(), 1);
+    }
+
+    #[test]
+    fn only_the_last_of_stderr_is_kept() {
+        let kept = Mutex::new(Vec::new());
+        let mut stderr = Script(
+            [
+                Ok(&[b'a'; 1000][..]),
+                Ok(&[b'b'; 1000][..]),
+                Ok(&[b'c'; 1000][..]),
+                Ok(&[b'd'; 1000][..]),
+                Ok(&[b'e'; 1000][..]),
+            ]
+            .into(),
+        );
+        keep_stderr(&mut stderr, &kept);
+        let kept = kept.into_inner().unwrap();
+        assert_eq!(kept.len(), STDERR_KEPT);
+        let mut last = vec![b'a'; STDERR_KEPT - 4000];
+        for b in *b"bcde" {
+            last.extend([b; 1000]);
+        }
+        assert_eq!(kept, last);
+    }
+
+    #[test]
+    fn stderr_is_kept_past_an_interrupted_read_and_up_to_a_failed_one() {
+        let kept = Mutex::new(Vec::new());
+        let mut stderr = Script(
+            [
+                Ok(&b"no "[..]),
+                failed(io::ErrorKind::Interrupted),
+                Ok(&b"such host"[..]),
+                failed(io::ErrorKind::Other),
+                Ok(&b" and more"[..]),
+            ]
+            .into(),
+        );
+        keep_stderr(&mut stderr, &kept);
+        assert_eq!(kept.into_inner().unwrap(), b"no such host");
+    }
 
     /// A write not done in time holds the child's stdin on its thread, so
     /// the child cannot see it close: it is killed, with no grace in which
