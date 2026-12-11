@@ -11,9 +11,11 @@
 //! it ends, so a wait started after the last one exited always starts.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{Read as _, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process;
+
+use cases_core::Time;
 
 use crate::error::Error;
 use crate::instance::{self, fnv1a};
@@ -97,11 +99,17 @@ pub(crate) fn take(store: &Path, scopes: &[Scope]) -> Result<Held, Refusal> {
         }
         file.set_len(0)
             .and_then(|()| file.seek(SeekFrom::Start(0)))
-            .and_then(|_| writeln!(file, "{} {started}", process::id()))
+            .and_then(|_| say_holder(&mut file, process::id(), &started))
             .map_err(failed)?;
         files.push(file);
     }
     Ok(Held { _files: files })
+}
+
+/// Writes who holds a lock, the process `pid` since `started`, to its
+/// `file`.
+fn say_holder(file: &mut impl Write, pid: u32, started: &Time) -> std::io::Result<()> {
+    writeln!(file, "{pid} {started}")
 }
 
 /// The directory of the locks for the store at `store`: beside it, named
@@ -230,6 +238,32 @@ mod tests {
         let store = dir.path().join("cases.db");
         let deploy = ("label", "deploy".to_owned());
         drop(take(&store, &[deploy.clone(), deploy]).unwrap());
+    }
+
+    /// What a file is written with, a write at a time.
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.push(buf.to_vec());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The holder's line is written whole, in one write, so that a second
+    /// wait that reads it as it is written finds it empty or whole, and
+    /// never names the holder by half.
+    #[test]
+    fn the_holder_s_line_is_written_in_one_write() {
+        let mut writes = Writes::default();
+        let started = Time::from_unix(1_700_000_000, 0).unwrap();
+        say_holder(&mut writes, 4321, &started).unwrap();
+        assert_eq!(writes.0, [format!("4321 {started}\n").into_bytes()]);
     }
 
     #[test]
