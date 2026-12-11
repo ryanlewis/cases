@@ -461,6 +461,21 @@ fn config_show_of_a_directory_gives_the_error_alone() {
 }
 
 /// init names the directory it cannot make, and the file it cannot write.
+/// A config file named by a bare file name is written in the working
+/// directory, with no directory to make.
+#[test]
+fn config_init_writes_a_bare_file_name_where_it_runs() {
+    let env = Env::new();
+    let out = env.run(["--config", "bare.toml", "config", "init"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout, "Wrote config template to bare.toml\n");
+    let template = std::fs::read_to_string(env.path("bare.toml")).unwrap();
+    assert!(
+        template.starts_with("# cases configuration\n"),
+        "{template}"
+    );
+}
+
 #[test]
 fn config_init_names_what_it_cannot_write() {
     let env = Env::new();
