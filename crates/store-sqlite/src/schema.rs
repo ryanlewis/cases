@@ -316,9 +316,14 @@ fn use_wal(conn: &Connection, path: &Path, busy_timeout: Duration) -> Result<(),
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
     use cases_core::{Changes, Store};
     use rusqlite::Connection;
 
+    use super::use_wal;
     use crate::Db;
     use crate::testing::{create, note, scratch, sql};
 
@@ -500,7 +505,7 @@ CREATE TABLE archive_events (
             let ids: Vec<String> = (0..8)
                 .map(|_| {
                     let (path, barrier) = (path.clone(), Arc::clone(&barrier));
-                    std::thread::spawn(move || {
+                    thread::spawn(move || {
                         let db = Db::new(path);
                         barrier.wait();
                         let version = db.version().unwrap();
@@ -534,8 +539,7 @@ CREATE TABLE archive_events (
         let tx = lock
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
-        let db = Db::new(dir.path().join("cases.db"))
-            .with_busy_timeout(std::time::Duration::from_millis(50));
+        let db = Db::new(dir.path().join("cases.db")).with_busy_timeout(Duration::from_millis(50));
         assert_eq!(db.list().unwrap().len(), 1);
         drop(tx);
     }
@@ -585,7 +589,7 @@ CREATE TABLE archive_events (
         let tx = lock
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
-        let db = Db::new(&path).with_busy_timeout(std::time::Duration::from_millis(50));
+        let db = Db::new(&path).with_busy_timeout(Duration::from_millis(50));
         assert_eq!(db.list().unwrap().len(), 1);
         let version = db.version().unwrap();
         assert!(version.as_str().starts_with('.'), "{version:?}");
@@ -685,7 +689,7 @@ CREATE TABLE archive_events (
         let tx = lock
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
-        let db = Db::new(&path).with_busy_timeout(std::time::Duration::from_millis(50));
+        let db = Db::new(&path).with_busy_timeout(Duration::from_millis(50));
         let before = db.version().unwrap();
         assert!(before.as_str().starts_with('.'), "{before:?}");
         let mut poller = db.poller();
@@ -742,7 +746,7 @@ CREATE TABLE archive_events (
             let tx = lock
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
                 .unwrap();
-            let db = Db::new(&path).with_busy_timeout(std::time::Duration::from_millis(50));
+            let db = Db::new(&path).with_busy_timeout(Duration::from_millis(50));
             let version = db.version().unwrap();
             drop(tx);
             version
@@ -794,17 +798,17 @@ CREATE TABLE archive_events (
 
     /// A file with a table in it, rolled back rather than logged ahead, and
     /// a connection to it that fails at once on a lock.
-    fn rollback_file() -> (tempfile::TempDir, std::path::PathBuf, Connection) {
+    fn rollback_file() -> (tempfile::TempDir, PathBuf, Connection) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("cases.db");
         let conn = Connection::open(&path).unwrap();
         conn.execute_batch("CREATE TABLE t (x INTEGER);").unwrap();
-        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        conn.busy_timeout(Duration::ZERO).unwrap();
         (dir, path, conn)
     }
 
     /// Another connection in the middle of a read.
-    fn reading(path: &std::path::Path) -> Connection {
+    fn reading(path: &Path) -> Connection {
         let reader = Connection::open(path).unwrap();
         reader.execute_batch("BEGIN; SELECT * FROM t;").unwrap();
         reader
@@ -818,8 +822,8 @@ CREATE TABLE archive_events (
     #[test]
     fn write_ahead_logging_is_refused_where_the_file_cannot_have_it() {
         let conn = Connection::open_in_memory().unwrap();
-        let path = std::path::Path::new("/nowhere/cases.db");
-        let error = super::use_wal(&conn, path, std::time::Duration::from_secs(5)).unwrap_err();
+        let path = Path::new("/nowhere/cases.db");
+        let error = use_wal(&conn, path, Duration::from_secs(5)).unwrap_err();
         assert_eq!(
             error.to_string(),
             "store /nowhere/cases.db: cannot use write-ahead logging: the journal mode is memory"
@@ -832,10 +836,10 @@ CREATE TABLE archive_events (
         let path = dir.path().join("cases.db");
         std::fs::write(&path, [7; 4096]).unwrap();
         let conn = Connection::open(&path).unwrap();
-        let start = std::time::Instant::now();
-        let error = super::use_wal(&conn, &path, std::time::Duration::from_secs(5)).unwrap_err();
+        let start = Instant::now();
+        let error = use_wal(&conn, &path, Duration::from_secs(5)).unwrap_err();
         assert!(
-            start.elapsed() < std::time::Duration::from_secs(1),
+            start.elapsed() < Duration::from_secs(1),
             "{:?}",
             start.elapsed()
         );
@@ -850,9 +854,9 @@ CREATE TABLE archive_events (
     fn write_ahead_logging_waits_out_the_timeout_for_a_reader_then_gives_up() {
         let (_dir, path, conn) = rollback_file();
         let _reader = reading(&path);
-        let timeout = std::time::Duration::from_millis(100);
-        let start = std::time::Instant::now();
-        let error = super::use_wal(&conn, &path, timeout).unwrap_err();
+        let timeout = Duration::from_millis(100);
+        let start = Instant::now();
+        let error = use_wal(&conn, &path, timeout).unwrap_err();
         assert!(start.elapsed() >= timeout, "{:?}", start.elapsed());
         assert!(
             matches!(&error, crate::Error::Sqlite(e) if crate::error::is_busy(e)),
@@ -865,13 +869,13 @@ CREATE TABLE archive_events (
     fn write_ahead_logging_is_set_once_a_reader_lets_go() {
         let (_dir, path, conn) = rollback_file();
         let reader = reading(&path);
-        let lets_go = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+        let lets_go = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
             reader.execute_batch("COMMIT;").unwrap();
         });
-        let start = std::time::Instant::now();
-        super::use_wal(&conn, &path, std::time::Duration::from_secs(5)).unwrap();
-        assert!(start.elapsed() >= std::time::Duration::from_millis(100));
+        let start = Instant::now();
+        use_wal(&conn, &path, Duration::from_secs(5)).unwrap();
+        assert!(start.elapsed() >= Duration::from_millis(100));
         lets_go.join().unwrap();
         assert_eq!(journal_mode(&conn), "wal");
     }
