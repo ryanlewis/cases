@@ -154,6 +154,47 @@ mod tests {
         assert_eq!(folds(), 2 * MANY + 1, "the changed cases");
     }
 
+    /// A poll reads data that is not UTF-8 with U+FFFD, and the case folds;
+    /// an `author` or `event` that is not UTF-8 fails the poll.
+    #[test]
+    fn a_poll_reads_rows_that_are_not_utf8_as_the_store_does() {
+        let (_dir, db) = scratch();
+        let key = create(&db);
+        let mut poller = db.poller();
+        poller.poll().unwrap();
+        note(&db, key);
+        // The bytes of `{"body":"<ff>"}`.
+        sql(&db)
+            .execute(
+                "UPDATE events SET data = x'7b22626f6479223a22ff227d' WHERE case_key = ?1 AND seq = 2",
+                [key.sql()],
+            )
+            .unwrap();
+        let cases = poller.poll().unwrap();
+        let case = cases[&key].as_ref().unwrap();
+        assert_eq!(case.revision(), 2);
+        assert!(case.problems().is_empty(), "{:?}", case.problems());
+
+        for column in ["author", "event"] {
+            let (_dir, db) = scratch();
+            let key = create(&db);
+            let mut poller = db.poller();
+            poller.poll().unwrap();
+            note(&db, key);
+            sql(&db)
+                .execute(
+                    &format!(
+                        "UPDATE events SET {column} = CAST(x'ff' AS TEXT)
+                         WHERE case_key = ?1 AND seq = 2"
+                    ),
+                    [key.sql()],
+                )
+                .unwrap();
+            let poll = poller.poll().map(|cases| cases.len());
+            assert!(matches!(poll, Err(Error::Sqlite(_))), "{column}: {poll:?}");
+        }
+    }
+
     /// A poll that fails forgets the version it read at, and the next poll
     /// reads every case again. The failure is SQLite's: with its limit on
     /// bound parameters lowered to 0, the poll's read of the version fails.
