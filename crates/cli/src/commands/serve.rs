@@ -27,6 +27,7 @@ mod watch;
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Write};
 use std::net::TcpListener;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -164,11 +165,29 @@ pub(crate) fn run(args: &Args, ctx: &mut Ctx) -> Result<(), Error> {
         // replaces it once serve is up must find it watched.
         binary: super::service::executable().ok().and_then(Binary::new),
     };
-    let result = serving.run();
-    if recorded {
-        let _ = instance::remove(&store, pid);
+    finally(
+        || serving.run(),
+        || {
+            if recorded {
+                let _ = instance::remove(&store, pid);
+            }
+        },
+    )
+}
+
+/// Runs `body`, then `after`, which runs as well when `body` panics: the
+/// panic unwinds through a guard that runs it as it drops.
+fn finally<R>(body: impl FnOnce() -> R, after: impl FnOnce()) -> R {
+    struct Guard<F: FnOnce()>(Option<F>);
+    impl<F: FnOnce()> Drop for Guard<F> {
+        fn drop(&mut self) {
+            if let Some(after) = self.0.take() {
+                after();
+            }
+        }
     }
-    result
+    let _guard = Guard(Some(after));
+    body()
 }
 
 /// A remote store's inbox is the hosted one: serve starts nothing, says
@@ -349,13 +368,15 @@ impl Serving<'_> {
                 "also serving https://{host}/ through a proxy (allow-hosts)"
             ));
         }
-        let served = runtime.block_on(self.serve());
+        let served = panic::catch_unwind(AssertUnwindSafe(|| runtime.block_on(self.serve())));
         // A held poll on the store routes (`GET store/changes`, up to
         // 300 s) runs on a blocking thread that the stop does not end: its
         // connection was closed within the grace, so it is left, as is any
-        // other still running, rather than holding the stop up.
+        // other still running, rather than holding the stop up. A panic
+        // goes on only after this, as dropping the runtime would wait for
+        // those threads.
         runtime.shutdown_timeout(STOP_LEFT);
-        served
+        served.unwrap_or_else(|panicked| panic::resume_unwind(panicked))
     }
 
     async fn serve(self) -> Result<(), Error> {
@@ -1080,6 +1101,21 @@ mod tests {
         let kill = SignalKind::from_raw(9);
         let error = handlers(kill, SignalKind::terminate()).err().unwrap();
         assert!(error.to_string().contains("Refusing"), "{error}");
+    }
+
+    /// What comes after runs when the body panics as well as when it
+    /// returns: serve's `run` takes its instance record away with it, so
+    /// that status does not show a serve that is gone.
+    #[test]
+    fn what_comes_after_runs_when_the_body_panics() {
+        let mut after = 0;
+        assert_eq!(finally(|| 7, || after += 1), 7);
+        assert_eq!(after, 1);
+        let panicked = panic::catch_unwind(AssertUnwindSafe(|| {
+            finally::<()>(|| panic!("serve panicked"), || after += 1);
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(after, 2);
     }
 
     /// Where an instance file goes, in a directory of the test's own: the
