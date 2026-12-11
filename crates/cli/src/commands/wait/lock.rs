@@ -11,9 +11,11 @@
 //! it ends, so a wait started after the last one exited always starts.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::io::{Read as _, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process;
+
+use cases_core::Time;
 
 use crate::error::Error;
 use crate::instance::{self, fnv1a};
@@ -22,7 +24,20 @@ use crate::output;
 /// The locks one pickup wait holds, until it is dropped.
 #[derive(Debug)]
 pub(crate) struct Held {
-    _files: Vec<File>,
+    files: Vec<File>,
+}
+
+/// Empties each file before its lock is let go, so that a file names its
+/// holder only while it is held: a refusal between the next take and its
+/// line then names no process that has ended, or one that has its pid
+/// since. A wait that dies without this, such as by a signal, leaves its
+/// line until the next take writes its own.
+impl Drop for Held {
+    fn drop(&mut self) {
+        for file in &self.files {
+            let _ = file.set_len(0);
+        }
+    }
 }
 
 /// What a lock is on: a label, a worker or an id, and its text.
@@ -70,7 +85,9 @@ pub(crate) fn take(store: &Path, scopes: &[Scope]) -> Result<Held, Refusal> {
     let mut scopes = scopes.to_vec();
     scopes.sort();
     scopes.dedup();
-    let mut files = Vec::new();
+    // Held as each is taken, so that a refusal empties and lets go of those
+    // taken before it.
+    let mut held = Held { files: Vec::new() };
     for (what, text) in &scopes {
         let path = dir.join(name(what, text));
         let failed = |error: std::io::Error| {
@@ -95,13 +112,25 @@ pub(crate) fn take(store: &Path, scopes: &[Scope]) -> Result<Held, Refusal> {
             }
             Err(TryLockError::Error(error)) => return Err(failed(error)),
         }
-        file.set_len(0)
+        let said = file
+            .set_len(0)
             .and_then(|()| file.seek(SeekFrom::Start(0)))
-            .and_then(|_| writeln!(file, "{} {started}", process::id()))
-            .map_err(failed)?;
-        files.push(file);
+            .and_then(|_| say_holder(&mut file, process::id(), &started));
+        // Held before a failure to say so is given, so that it is emptied
+        // as it is let go.
+        held.files.push(file);
+        said.map_err(failed)?;
     }
-    Ok(Held { _files: files })
+    Ok(held)
+}
+
+/// Writes who holds a lock, the process `pid` since `started`, to its
+/// `file`, built first and written in one write, where a formatted write
+/// would make a write of each piece: a second wait that reads the file as it
+/// is written then finds it empty or whole, as file systems mostly give a
+/// short write. Where one does not, [`holder`] takes only a whole line.
+fn say_holder(file: &mut impl Write, pid: u32, started: &Time) -> std::io::Result<()> {
+    file.write_all(format!("{pid} {started}\n").as_bytes())
 }
 
 /// The directory of the locks for the store at `store`: beside it, named
@@ -127,13 +156,17 @@ fn name(what: &str, text: &str) -> String {
 
 /// Who holds the lock on `file`, as its holder wrote it: ` (pid <pid>, since
 /// <time>)`, or nothing when the file does not say, such as just after the
-/// lock was taken.
+/// lock was taken, or says it by half: only a whole line, ending in a
+/// newline, names the holder.
 fn holder(file: &mut File) -> String {
     let mut text = String::new();
     if file.read_to_string(&mut text).is_err() {
         return String::new();
     }
-    match text.trim().split_once(' ') {
+    let Some(line) = text.strip_suffix('\n') else {
+        return String::new();
+    };
+    match line.trim().split_once(' ') {
         Some((pid, since)) if pid.parse::<u32>().is_ok() && !since.is_empty() => {
             format!(" (pid {pid}, since {since})")
         }
@@ -230,6 +263,94 @@ mod tests {
         let store = dir.path().join("cases.db");
         let deploy = ("label", "deploy".to_owned());
         drop(take(&store, &[deploy.clone(), deploy]).unwrap());
+    }
+
+    /// What a file is written with, a write at a time.
+    #[derive(Default)]
+    struct Writes(Vec<Vec<u8>>);
+
+    impl Write for Writes {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.push(buf.to_vec());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The holder's line is written whole, in one write, so that a second
+    /// wait that reads it as it is written finds it empty or whole, and
+    /// never names the holder by half.
+    #[test]
+    fn the_holder_s_line_is_written_in_one_write() {
+        let mut writes = Writes::default();
+        let started = Time::from_unix(1_700_000_000, 0).unwrap();
+        say_holder(&mut writes, 4321, &started).unwrap();
+        assert_eq!(writes.0, [format!("4321 {started}\n").into_bytes()]);
+    }
+
+    /// The file of a lock taken holds one whole line, the holder's pid and
+    /// when it started.
+    #[test]
+    fn a_lock_s_file_holds_its_holder_s_whole_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("cases.db");
+        let _held = take(&store, &[("label", "deploy".into())]).unwrap();
+        let file = super::dir(&store).unwrap().join(name("label", "deploy"));
+        let text = fs::read_to_string(file).unwrap();
+        let (pid, started) = text.strip_suffix('\n').unwrap().split_once(' ').unwrap();
+        assert_eq!(pid, process::id().to_string(), "{text:?}");
+        assert!(
+            !started.is_empty() && !started.contains(char::is_whitespace),
+            "{text:?}"
+        );
+    }
+
+    /// A lock let go says no holder, so that a refusal between the next
+    /// take and its line names no process that has ended, or a process
+    /// that has its pid since. So does each lock a take that was refused
+    /// had taken before the refusal.
+    #[test]
+    fn a_lock_let_go_names_no_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("cases.db");
+        let locks = super::dir(&store).unwrap();
+        drop(take(&store, &[("label", "deploy".into())]).unwrap());
+        assert_eq!(
+            fs::read_to_string(locks.join(name("label", "deploy"))).unwrap(),
+            ""
+        );
+        let held = take(&store, &[("label", "deploy".into())]).unwrap();
+        // The id's lock comes first, as the scopes are taken in order, and
+        // is taken before the refusal.
+        assert!(matches!(
+            take(&store, &[("label", "deploy".into()), ("id", "x".into())]),
+            Err(Refusal::Held(_))
+        ));
+        assert_eq!(fs::read_to_string(locks.join(name("id", "x"))).unwrap(), "");
+        drop(held);
+    }
+
+    /// Only a whole line names the holder: a line cut short, as a read
+    /// could find one being written, names none.
+    #[test]
+    fn only_a_whole_line_names_the_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lock");
+        let named = |text: &str| {
+            fs::write(&path, text).unwrap();
+            holder(&mut File::open(&path).unwrap())
+        };
+        assert_eq!(
+            named("42 2026-01-02T03:04:05Z\n"),
+            " (pid 42, since 2026-01-02T03:04:05Z)"
+        );
+        assert_eq!(named("42 2026-01-02T03:04:05Z"), "");
+        assert_eq!(named("42 2026-01-02"), "");
+        assert_eq!(named("42"), "");
+        assert_eq!(named(""), "");
     }
 
     #[test]
