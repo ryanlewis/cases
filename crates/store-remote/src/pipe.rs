@@ -952,7 +952,7 @@ mod tests {
         let kept = kept.into_inner().unwrap();
         assert_eq!(kept.len(), STDERR_KEPT);
         let mut last = vec![b'a'; STDERR_KEPT - 4000];
-        for b in [b'b', b'c', b'd', b'e'] {
+        for b in *b"bcde" {
             last.extend([b; 1000]);
         }
         assert_eq!(kept, last);
