@@ -86,52 +86,86 @@ CASES_STORE="@FAR@" exec "@BIN@" "$@"
 "#;
 
 /// What the ssh stand-in runs for a connection while the file `@TRIP@` is
-/// there: `dial-stdio`, with what the connection sends passed on to it until
-/// the first event written, a pickup in these tests, and then, as the words
-/// in the file say, `cut N`: past the first N events, nothing more, the far side gone with no answer
-/// and `@FAIL@` made, so that the connections after it fail until a test
-/// takes it away, and a pickup's outcome is unknown and was not stored; or
-/// `late S`: the relayed connection, whose
-/// pid is in `@RELAYPID@`, killed, and the event passed on S seconds
-/// later, past the lease of locks held over the relay.
+/// there: `dial-stdio`, with what goes each way passed on until the first
+/// event written, a pickup in these tests, and then, as the words in the
+/// file say:
+/// - `cut N`: past the first N events, nothing more, the far side gone with
+///   no answer and `@FAIL@` made, so that the connections after it fail
+///   until a test takes it away: a pickup's outcome is unknown, and it was
+///   not stored;
+/// - `lose N`: as `cut`, but with the event passed on and stored, and its
+///   answer lost: a pickup's outcome is unknown, and it was stored;
+/// - `late S`: the relayed connection, whose pid is in `@RELAYPID@`,
+///   killed, and the event passed on S seconds later, past the lease of
+///   locks held over the relay.
 const TRIP: &str = r#"
 use strict;
 use warnings;
+use IO::Select;
 my ($fail, $relay, $mode, $arg, @command) = @ARGV;
-my $skip = $mode eq "cut" ? $arg : 0;
+my $skip = $mode eq "late" ? 0 : $arg;
 pipe(my $from, my $to) or die "pipe: $!";
+pipe(my $answers, my $answering) or die "pipe: $!";
 my $pid = fork() // die "fork: $!";
 if ($pid == 0) {
     close $to;
+    close $answers;
     open(STDIN, "<&", $from) or die "stdin: $!";
+    open(STDOUT, ">&", $answering) or die "stdout: $!";
     exec(@command) or die "$command[0]: $!";
 }
 close $from;
-my $tripped = 0;
-my $tail = "";
-while (sysread(STDIN, my $buffer, 65536)) {
-    # What came before, in case the request line is split between reads.
-    my $seen = $tail . $buffer;
-    $tail = substr($seen, -64);
-    if (!$tripped && index($seen, "/events HTTP/1.1") >= 0 && $skip-- <= 0) {
-        $tripped = 1;
-        if ($mode eq "cut") {
-            open(my $file, ">", $fail) or die "$fail: $!";
-            close $file;
-            kill "KILL", $pid;
-            waitpid($pid, 0);
-            exit 255;
-        }
-        open(my $file, "<", $relay) or die "$relay: $!";
-        my $cat = <$file> // "";
-        chomp $cat;
-        $cat =~ /^\d+$/ or die "no relay pid: $cat";
-        kill "KILL", $cat;
-        sleep $arg;
-    }
-    syswrite($to, $buffer) // last;
+close $answering;
+# Cuts the connection: no answer, and the connections after it fail.
+sub cut {
+    open(my $file, ">", $fail) or die "$fail: $!";
+    close $file;
+    kill "KILL", $pid;
+    waitpid($pid, 0);
+    exit 255;
 }
-close $to;
+my $tripped = 0;
+my $losing = 0;
+my $tail = "";
+my $select = IO::Select->new(\*STDIN, $answers);
+while ($select->count) {
+    for my $ready ($select->can_read) {
+        if (fileno($ready) == fileno($answers)) {
+            my $read = sysread($answers, my $answer, 65536);
+            if (!$read) {
+                $select->remove($answers);
+                next;
+            }
+            # The event is stored, and its answer on its way: lose it.
+            cut() if $losing;
+            syswrite(STDOUT, $answer) // die "stdout: $!";
+            next;
+        }
+        my $read = sysread(STDIN, my $buffer, 65536);
+        if (!$read) {
+            $select->remove(\*STDIN);
+            close $to;
+            next;
+        }
+        # What came before, in case the request line is split between reads.
+        my $seen = $tail . $buffer;
+        $tail = substr($seen, -64);
+        if (!$tripped && index($seen, "/events HTTP/1.1") >= 0 && $skip-- <= 0) {
+            $tripped = 1;
+            cut() if $mode eq "cut";
+            $losing = 1 if $mode eq "lose";
+            if ($mode eq "late") {
+                open(my $file, "<", $relay) or die "$relay: $!";
+                my $cat = <$file> // "";
+                chomp $cat;
+                $cat =~ /^\d+$/ or die "no relay pid: $cat";
+                kill "KILL", $cat;
+                sleep $arg;
+            }
+        }
+        syswrite($to, $buffer) // die "dial-stdio: $!";
+    }
+}
 waitpid($pid, 0);
 exit($? >> 8);
 "#;
@@ -1996,6 +2030,125 @@ fn a_pickup_of_unknown_outcome_named_as_the_wait_ends_is_not_named_again_on_a_si
         1,
         "{stderr}"
     );
+    assert!(
+        !stderr.contains(&format!("{unsure}: picked up, but not printed")),
+        "{stderr}"
+    );
+}
+
+/// Waits until the wait has dialled again since `runs` ssh runs, and a
+/// second more, so that its read after the dial has been made.
+fn read_again(f: &Forwarding, runs: usize) {
+    let until = Instant::now() + Duration::from_secs(30);
+    while f.ssh_runs().len() == runs {
+        assert!(Instant::now() < until, "the wait did not read again");
+        thread::sleep(Duration::from_millis(50));
+    }
+    thread::sleep(Duration::from_secs(1));
+}
+
+/// A pickup that got no answer and was stored, which the next read finds
+/// the wait's own, is owed as picked up: a signal while it is printed names
+/// it so.
+#[test]
+fn a_recovered_pickup_is_named_as_picked_up_on_a_signal_while_it_prints() {
+    let f = Forwarding::new();
+    // More than a pipe holds, so that printing it blocks.
+    let body = "x".repeat(100_000);
+    let sent = f
+        .ok(&[
+            "message", "--as", "Ryan", "--title", "Big", "--body", &body, "--to", "lead",
+        ])
+        .trim()
+        .to_owned();
+    fs::write(f.env.path("spare"), "1").unwrap();
+    fs::write(f.env.path("trip"), "lose 0").unwrap();
+    let mut wait = spawn(
+        f.env
+            .command(EAGER_BY_LEAD)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let guard = Kill(wait.id());
+    let mut lines = Lines::of(wait.stderr.take().unwrap());
+    lines.wait_for("the wait goes on, trying again", Duration::from_secs(20));
+    assert!(picked_up_by(&f, &sent, "lead"), "the pickup was not stored");
+    let runs = f.ssh_runs().len();
+    fs::remove_file(f.env.path("fail")).unwrap();
+    // Nothing reads stdout, so that its line is not printed.
+    read_again(&f, runs);
+    assert!(wait.try_wait().unwrap().is_none(), "the wait ended");
+    signal("TERM", wait.id());
+    let status = wait.wait().unwrap();
+    guard.reaped();
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(15),
+        "{status:?}"
+    );
+    let stderr = lines.all();
+    assert!(
+        stderr.contains(&format!(
+            "{sent}: picked up, but not printed: a signal ended the wait\n"
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("may be picked up"), "{stderr}");
+}
+
+/// A steady wait whose pickup at its print got no answer, and was not
+/// stored, finds the message still sent at its next read and collects it
+/// again: the pickup may land yet, so a signal while it collects names the
+/// message as one that may be picked up.
+#[test]
+fn a_steady_wait_collecting_a_message_its_unknown_pickup_left_sent_names_it_on_a_signal() {
+    let f = Forwarding::new();
+    let sent = message_to_lead(&f, "Rebase");
+    fs::write(f.env.path("spare"), "1").unwrap();
+    fs::write(f.env.path("trip"), "cut 0").unwrap();
+    let mut wait = spawn(
+        f.env
+            .command([
+                "wait",
+                "--pickup",
+                "--worker",
+                "lead",
+                "--by",
+                "lead",
+                "--mood",
+                "steady",
+                "--timeout",
+                "120s",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let guard = Kill(wait.id());
+    let mut lines = Lines::of(wait.stderr.take().unwrap());
+    // Its quiet time, then the pickup, cut, then a read that fails.
+    lines.wait_for("the wait goes on, trying again", Duration::from_secs(40));
+    let runs = f.ssh_runs().len();
+    fs::remove_file(f.env.path("fail")).unwrap();
+    // The read finds it still sent, and the wait collects it again, for a
+    // quiet time of its own.
+    read_again(&f, runs);
+    assert!(wait.try_wait().unwrap().is_none(), "the wait ended");
+    signal("TERM", wait.id());
+    let status = wait.wait().unwrap();
+    guard.reaped();
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(15),
+        "{status:?}"
+    );
+    let stderr = lines.all();
+    assert!(
+        stderr.contains(&format!(
+            "{sent}: may be picked up, but not printed: a signal ended the wait\n"
+        )),
+        "{stderr}"
+    );
+    assert!(!picked_up_by(&f, &sent, "lead"), "{stderr}");
 }
 
 /// An eager pickup wait whose pickup got no answer and was not stored finds
