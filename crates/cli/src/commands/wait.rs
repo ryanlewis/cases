@@ -810,10 +810,21 @@ impl Asked<'_> {
                         // yet.
                         let writing = self.far.map(FarLocks::write).transpose()?;
                         let turn = listening.recovered(*key, case);
-                        owe(writing.as_ref(), listening, *key, turn.is_some());
                         if let Some(turn) = turn {
+                            owe(writing.as_ref(), listening, *key, true);
                             taken.push(turn);
                             continue;
+                        }
+                        // Named on stderr, when it moved on past the pickup,
+                        // with no write under the locks on its way, so that
+                        // a stderr nobody reads does not keep a signal from
+                        // letting go of them; and only then owed no more.
+                        drop(writing);
+                        listening.say();
+                        if !listening.is_retrying(*key)
+                            && let Some(far) = self.far
+                        {
+                            far.owed().forget(*key);
                         }
                     }
                     if self.mood.linger().is_some()
@@ -827,6 +838,8 @@ impl Asked<'_> {
                     let turn = listening.message(self.ctx, first, self.since, *key, case, warned);
                     let took = turn.as_ref().is_some_and(|turn| turn.taken);
                     owe(writing.as_ref(), listening, *key, took);
+                    drop(writing);
+                    listening.say();
                     if let Some(turn) = turn {
                         if turn.taken {
                             taken.push(turn);
@@ -889,6 +902,8 @@ impl Asked<'_> {
                 key,
                 matches!(result, Ok(Some(_))),
             );
+            drop(writing);
+            listening.say();
             match result {
                 Ok(Some(turn)) => taken.push(turn),
                 Ok(None) => {}
@@ -1448,6 +1463,10 @@ struct Listening<'a> {
     /// The messages a read found still sent after an unknown pickup, which
     /// the write may yet land on: a retake refused as stale reads back.
     retrying: RefCell<HashSet<Key>>,
+    /// What it has to say on stderr from a write under a pickup wait's
+    /// locks on the far side, said once the write is over (see
+    /// [`Listening::say`]).
+    later: RefCell<Vec<String>>,
     /// A pickup wait's locks on the far side, which owe the messages it
     /// names on stderr as it ends no more: a signal after does not name
     /// them again.
@@ -1456,6 +1475,7 @@ struct Listening<'a> {
 
 impl Drop for Listening<'_> {
     fn drop(&mut self) {
+        self.say();
         // Held while it names them, so that a signal names each once: here,
         // or at the signal, as owed still. The signal lets go of the locks
         // before it takes this.
@@ -1471,9 +1491,12 @@ impl Drop for Listening<'_> {
 
 /// Names on stderr the message `key`, whose pickup got no answer, `why`.
 fn warn_unsettled(key: Key, why: &str) {
-    ctx::warn(format_args!(
-        "{key}: may be picked up, but not printed: {why}"
-    ));
+    ctx::warn(unsettled(key, why));
+}
+
+/// What names the message `key`, whose pickup got no answer, `why`.
+fn unsettled(key: Key, why: &str) -> String {
+    format!("{key}: may be picked up, but not printed: {why}")
 }
 
 impl<'a> Listening<'a> {
@@ -1502,6 +1525,7 @@ impl<'a> Listening<'a> {
             due: None,
             unknown: RefCell::new(HashMap::new()),
             retrying: RefCell::new(HashSet::new()),
+            later: RefCell::new(Vec::new()),
             far,
         })
     }
@@ -1637,6 +1661,15 @@ impl<'a> Listening<'a> {
         now.state() == State::PickedUp && now.revision() == revision + 1 && self.took(now)
     }
 
+    /// Says on stderr what it held back while a write was under a pickup
+    /// wait's locks on the far side: a stderr nobody reads would otherwise
+    /// keep a signal from letting go of them.
+    fn say(&self) {
+        for message in self.later.take() {
+            ctx::warn(message);
+        }
+    }
+
     /// Whether an earlier pickup of the message `key`, of unknown outcome,
     /// may land yet: a read found it still sent, and no take has settled it
     /// since.
@@ -1660,7 +1693,7 @@ impl<'a> Listening<'a> {
             if case.state() == State::Sent {
                 self.retrying.borrow_mut().insert(key);
             } else {
-                warn_unsettled(key, &why);
+                self.later.borrow_mut().push(unsettled(key, &why));
             }
             return None;
         }
@@ -1756,7 +1789,7 @@ impl<'a> Listening<'a> {
                 }
                 let message = format!("{key}: not taken: {error}");
                 if warned.insert(message.clone()) {
-                    ctx::warn(message);
+                    self.later.borrow_mut().push(message);
                 }
                 Err(error)
             }
@@ -1924,10 +1957,21 @@ fn pick_up_under(ctx: &Ctx, by: &str, turn: &mut Turn, far: Option<&FarLocks>) -
         }
         Ok(writing) => {
             let picked = pick_up(ctx, by, turn);
-            if picked && let Some(writing) = writing {
+            if picked.is_ok()
+                && let Some(writing) = &writing
+            {
                 writing.owe(turn.key);
             }
-            picked
+            // Said with no write under the locks on its way, so that a
+            // stderr nobody reads does not keep a signal from letting go.
+            drop(writing);
+            match picked {
+                Ok(()) => true,
+                Err(error) => {
+                    ctx::warn(format_args!("{}: not picked up: {error}", turn.key));
+                    false
+                }
+            }
         }
     }
 }
@@ -2043,26 +2087,20 @@ fn line(
 
 /// Picks up the answered case of `turn`, as the case's worker, at the
 /// revision wait read it at, so that wait never picks up an answer other
-/// than the one it read (AG-05, AG-12), and says whether it did. A case not
-/// picked up, because another event landed first or for any other reason, is
-/// left as read, and why goes to stderr, with the state a case that changed
-/// is in now.
-fn pick_up(ctx: &Ctx, by: &str, turn: &mut Turn) -> bool {
+/// than the one it read (AG-05, AG-12).
+///
+/// # Errors
+///
+/// Why it was not picked up, because another event landed first or for any
+/// other reason: the case is left as read.
+fn pick_up(ctx: &Ctx, by: &str, turn: &mut Turn) -> Result<(), Error> {
     let mut pickup = Pickup::default();
     by.clone_into(&mut pickup.by);
     let writer = write::agent_of(&turn.case);
     let record = Record::Pickup(pickup);
     let revision = Some(turn.case.revision());
-    let picked = match write::append(ctx, turn.key, Author::Agent, &record, &writer, revision) {
-        Ok(case) => {
-            turn.case = case;
-            true
-        }
-        Err(error) => {
-            ctx::warn(format_args!("{}: not picked up: {error}", turn.key));
-            false
-        }
-    };
+    let picked = write::append(ctx, turn.key, Author::Agent, &record, &writer, revision)
+        .map(|case| turn.case = case);
     thread::sleep(WRITE_PAUSE);
     picked
 }
@@ -2404,6 +2442,7 @@ mod tests {
             due: None,
             unknown: RefCell::default(),
             retrying: RefCell::default(),
+            later: RefCell::default(),
             far: None,
         }
     }
