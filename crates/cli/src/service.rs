@@ -13,6 +13,7 @@ use std::process::Command;
 use std::thread;
 use std::time::Duration;
 
+use crate::config;
 use crate::error::Error;
 use crate::program;
 
@@ -415,24 +416,20 @@ fn system_dir(
     home: Option<OsString>,
     xdg_config: Option<OsString>,
 ) -> Result<(System, PathBuf), Error> {
-    let home = home.filter(|home| !home.is_empty()).map(PathBuf::from);
+    let home = config::home_from(home);
     if os == "macos" {
         let home =
             home.ok_or_else(|| Error::new("cannot find ~/Library/LaunchAgents: $HOME is not set"))?;
         Ok((System::Launchd, home.join("Library").join("LaunchAgents")))
     } else if os == "linux" {
-        let base = match xdg_config.filter(|base| Path::new(base).is_absolute()) {
-            Some(base) => PathBuf::from(base),
-            None => home
-                .filter(|home| home.is_absolute())
-                .ok_or_else(|| {
-                    Error::new(
-                        "cannot find the systemd user directory: neither $XDG_CONFIG_HOME \
-                         nor $HOME is set to an absolute path",
-                    )
-                })?
-                .join(".config"),
-        };
+        // systemd ignores a relative `$HOME` too.
+        let home = home.filter(|home| home.is_absolute());
+        let base = config::base_dir_from(xdg_config, home, &[".config"]).ok_or_else(|| {
+            Error::new(
+                "cannot find the systemd user directory: neither $XDG_CONFIG_HOME nor $HOME is \
+                 set to an absolute path",
+            )
+        })?;
         Ok((System::Systemd, base.join("systemd").join("user")))
     } else {
         Err(Error::new(format!(

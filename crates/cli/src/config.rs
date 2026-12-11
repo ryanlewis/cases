@@ -484,7 +484,7 @@ pub(crate) fn base_dir(var: &str, under: &[&str]) -> Option<PathBuf> {
 /// The directory `value`, an XDG base directory variable's, names, else
 /// `home` joined with `under`, or `None` when there is neither. An empty or
 /// relative `value` counts as unset, as the XDG Base Directory spec says.
-fn base_dir_from(
+pub(crate) fn base_dir_from(
     value: Option<OsString>,
     home: Option<PathBuf>,
     under: &[&str],
@@ -499,9 +499,12 @@ fn base_dir_from(
 
 /// `$HOME`, when it is set and not empty.
 fn home() -> Option<PathBuf> {
-    env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
+    home_from(env::var_os("HOME"))
+}
+
+/// The home directory `value`, `$HOME`'s, names, when it is not empty.
+pub(crate) fn home_from(value: Option<OsString>) -> Option<PathBuf> {
+    value.filter(|home| !home.is_empty()).map(PathBuf::from)
 }
 
 /// `path` with a leading `~` replaced by `$HOME`, so that a path can be
