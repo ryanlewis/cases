@@ -759,8 +759,24 @@ fn wait_through_drops(drops: usize) -> (Forwarding, Output) {
         waited.stdout.contains(r#""state":"pickedup""#),
         "{waited:?}"
     );
-    // Its locks were taken on the far side, over the spared connection.
-    assert!(held(&f.far.with_file_name("far.db-waits"), "worker-lead-"));
+    // Its locks were taken on the far side, over the spared connection:
+    // their file is there, emptied as they were let go.
+    let lock = fs::read_dir(f.far.with_file_name("far.db-waits"))
+        .unwrap()
+        .flatten()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("worker-lead-")
+        })
+        .expect("no lock file for worker lead")
+        .path();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !fs::read_to_string(&lock).unwrap().is_empty() {
+        assert!(Instant::now() < until, "the lock file was not emptied");
+        thread::sleep(Duration::from_millis(50));
+    }
     (f, waited)
 }
 
@@ -1293,8 +1309,8 @@ fn a_pickup_wait_on_the_far_store_and_one_forwarded_to_it_by_a_symlink_refuse_ea
             .stderr(Stdio::piped()),
     );
     let until = Instant::now() + Duration::from_secs(10);
-    // A holder writes its line after it takes the lock, in parts: until the
-    // whole of a new one is there, a refusal could not name it.
+    // A holder writes its line just after it takes the lock: until a new
+    // one is there, a refusal could not name it.
     while holder(&locks, "worker-lead-")
         .is_none_or(|now| Some(&now) == before.as_ref() || !now.ends_with('\n'))
     {
@@ -1484,8 +1500,8 @@ impl Drop for Kill {
 }
 
 /// The far side's lock file whose name starts with `prefix`, and the line
-/// its holder's take wrote in it, once all of it is there: a take writes
-/// it in parts.
+/// its holder's take wrote in it, once it is there: a take writes it just
+/// after it locks the file.
 fn taken(f: &Forwarding, prefix: &str) -> (PathBuf, String) {
     let lock = fs::read_dir(f.far.with_file_name("far.db-waits"))
         .unwrap()
@@ -2149,6 +2165,143 @@ fn a_steady_wait_collecting_a_message_its_unknown_pickup_left_sent_names_it_on_a
         "{stderr}"
     );
     assert!(!picked_up_by(&f, &sent, "lead"), "{stderr}");
+}
+
+/// Waits until the process `pid` is stuck writing to a full pipe, as its
+/// stderr: on Linux, by one of its threads in a write to stderr, read twice
+/// in a row; elsewhere, or where the kernel shows no thread's call, by a
+/// second's sleep.
+fn stuck_writing(pid: u32) {
+    #[cfg(target_os = "linux")]
+    {
+        let tasks = || {
+            fs::read_dir(format!("/proc/{pid}/task"))
+                .unwrap()
+                .flatten()
+                .map(|task| in_write(&task.path()))
+                .collect::<Vec<_>>()
+        };
+        if tasks().iter().all(Option::is_none) {
+            thread::sleep(Duration::from_secs(1));
+            return;
+        }
+        let writing = || tasks().contains(&Some(true));
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            if writing() {
+                thread::sleep(Duration::from_millis(200));
+                if writing() {
+                    return;
+                }
+            }
+            assert!(Instant::now() < until, "not stuck writing");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+/// Whether the thread `task`, its directory under `/proc`, is in a write to
+/// stderr: by the system call it is in, `write` to fd 2, or what it waits
+/// in, `pipe_write` (`anon_pipe_write` on newer kernels). `None` when the
+/// kernel shows neither, as a `wchan` of 0 and an unreadable `syscall` are.
+#[cfg(target_os = "linux")]
+fn in_write(task: &std::path::Path) -> Option<bool> {
+    // The number of `write` on the architectures CI runs.
+    const WRITE: &str = if cfg!(target_arch = "aarch64") {
+        "64"
+    } else {
+        "1"
+    };
+    let wchan = fs::read_to_string(task.join("wchan"))
+        .ok()
+        .filter(|wchan| !matches!(wchan.trim(), "" | "0"));
+    let call = fs::read_to_string(task.join("syscall"))
+        .ok()
+        .filter(|call| call.split_whitespace().count() > 2);
+    if wchan.is_none() && call.is_none() {
+        return None;
+    }
+    let waits = wchan.is_some_and(|wchan| wchan.contains("pipe_write"));
+    let calls = call.is_some_and(|call| {
+        let mut words = call.split_whitespace();
+        words.next() == Some(WRITE) && words.next() == Some("0x2")
+    });
+    Some(waits || calls)
+}
+
+/// A pickup wait whose stderr is full, as a pipe nobody reads is, and which
+/// is stuck naming a pickup of unknown outcome there, still lets go of its
+/// locks on the far side at a signal: it names nothing while it holds a
+/// write under them. A second signal ends it, as one does when letting go
+/// is stuck.
+#[test]
+fn a_pickup_wait_stuck_naming_an_unknown_pickup_on_a_full_stderr_lets_go_at_a_signal() {
+    use std::io::BufRead as _;
+    let f = Forwarding::new();
+    let sent = message_to_lead(&f, "Rebase");
+    fs::write(f.env.path("spare"), "1").unwrap();
+    fs::write(f.env.path("trip"), "cut 0").unwrap();
+    let (reader, mut writer) = std::io::pipe().unwrap();
+    let mut wait = spawn(
+        f.env
+            .command(EAGER_BY_LEAD)
+            .stdout(Stdio::null())
+            .stderr(writer.try_clone().unwrap()),
+    );
+    let guard = Kill(wait.id());
+    let locks = f.far.with_file_name("far.db-waits");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !held(&locks, "worker-lead-") {
+        assert!(Instant::now() < until, "the wait took no lock");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let (lock, holder) = taken(&f, "worker-lead-");
+    // Read until the wait has found its pickup's outcome unknown, and its
+    // next read failed.
+    let mut reader = std::io::BufReader::new(reader);
+    let mut line = String::new();
+    while !line.contains("the wait goes on, trying again") {
+        line.clear();
+        assert!(reader.read_line(&mut line).unwrap() > 0, "stderr ended");
+    }
+    // Then fill its stderr, and read no more of it.
+    thread::spawn(move || while writer.write_all(&[b'x'; 1024]).is_ok() {});
+    thread::sleep(Duration::from_millis(200));
+    // Another session takes the message, so that the next read finds the
+    // pickup was perhaps the wait's and names it: on a full stderr.
+    f.far(&["pickup", &sent, "--by", "other"]);
+    let runs = f.ssh_runs().len();
+    fs::remove_file(f.env.path("fail")).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while f.ssh_runs().len() == runs {
+        assert!(Instant::now() < until, "the wait did not read again");
+        thread::sleep(Duration::from_millis(50));
+    }
+    stuck_writing(wait.id());
+    assert!(kept(&lock, &holder), "let go before the signal");
+    signal("TERM", wait.id());
+    let signalled = Instant::now();
+    while kept(&lock, &holder) {
+        assert!(
+            signalled.elapsed() < Duration::from_secs(5),
+            "not let go at the signal"
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+    signal("TERM", wait.id());
+    let status = wait.wait().unwrap();
+    guard.reaped();
+    drop(reader);
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(15),
+        "{status:?}"
+    );
 }
 
 /// An eager pickup wait whose pickup got no answer and was not stored finds
