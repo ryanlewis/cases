@@ -570,6 +570,24 @@ mod tests {
         assert!(read_file(&dir.path().join("none.toml")).unwrap().is_empty());
     }
 
+    /// A keychain that cannot be written leaves the token in the file. Off
+    /// macOS, where there is no keychain to write, so a test never reaches
+    /// a real one.
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_login_the_keychain_cannot_keep_goes_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.toml");
+        let server: Server = "https://a.example".parse().unwrap();
+        let place = write_at(&path, true, &server, "ac_1", &token('a')).unwrap();
+        assert_eq!(place, Place::File(path.clone()));
+        let login = read_at(&path, false, &server).unwrap().unwrap();
+        assert_eq!(
+            (login.token, login.account.as_deref()),
+            (token('a'), Some("ac_1"))
+        );
+    }
+
     #[test]
     fn a_login_is_kept_read_replaced_and_forgotten_per_server() {
         let dir = tempfile::tempdir().unwrap();
