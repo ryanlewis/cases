@@ -1746,22 +1746,18 @@ impl<'a> Listening<'a> {
         self.retrying.borrow().contains_key(&key)
     }
 
-    /// What came of an earlier pickup of the message `key` that a read
-    /// found the message still sent after, as `case` is: as
-    /// [`Listening::pickup_at`] says, or `None` when there is no such
-    /// pickup.
-    fn kept(&self, key: Key, case: &Case) -> Option<Landed> {
-        let revision = self.retrying.borrow().get(&key)?.0;
-        Some(self.pickup_at(revision, case))
-    }
-
     /// Whether an earlier pickup of the message `key` that a read found the
     /// message still sent after is settled as not this wait's, as `case`
     /// is: another row came first, and it can land no more. One that a
     /// pickup by this wait's name followed is left to be named as one that
     /// may be picked up, whatever came after it.
     fn moved_on(&self, key: Key, case: &Case) -> bool {
-        self.kept(key, case) == Some(Landed::Other)
+        let revision = self
+            .retrying
+            .borrow()
+            .get(&key)
+            .map(|&(revision, _)| revision);
+        revision.is_some_and(|revision| self.pickup_at(revision, case) == Landed::Other)
     }
 
     /// Whether the outcome of this wait's pickup of the message `key` is
@@ -1868,10 +1864,14 @@ impl<'a> Listening<'a> {
             Err(error) if matches!(error.status(), Status::Stale | Status::Transition) => {
                 // Refused, perhaps because the earlier pickup, of unknown
                 // outcome, landed after a read found the message still
-                // sent: one by this wait's name is left to be named, as a
-                // read leaves it (see [`Listening::moved_on`]).
+                // sent: just that is taken; one by this wait's name with
+                // more after it is left to be named, as a read leaves it
+                // (see [`Listening::moved_on`]).
                 if self.is_retrying(key) {
                     match ctx.case(key) {
+                        Ok(now) if self.own_pickup(case.revision(), &now) => {
+                            return Ok(Some(turn(now)));
+                        }
                         Ok(now) if !self.moved_on(key, &now) => {}
                         Ok(_) => {
                             self.retrying.borrow_mut().remove(&key);
@@ -1889,11 +1889,6 @@ impl<'a> Listening<'a> {
                 // A pickup stored whose answer was lost is this wait's, and
                 // no later wait takes the message again.
                 match ctx.case(key) {
-                    // Unless an earlier pickup of unknown outcome may be the
-                    // one stored: it is left to be named.
-                    Ok(now) if self.kept(key, &now) == Some(Landed::ByName) => {
-                        return Ok(None);
-                    }
                     Ok(now) if self.own_pickup(case.revision(), &now) => {
                         return Ok(Some(turn(now)));
                     }

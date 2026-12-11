@@ -2357,9 +2357,10 @@ fn a_pickup_wait_stuck_naming_an_unknown_pickup_on_a_full_stderr_lets_go_at_a_si
 
 /// A steady wait whose pickup at its print got no answer finds the message
 /// still sent at its next read, and collects it again; the pickup then
-/// lands. The message may be this wait's, or another's by the same name:
-/// it names it as one that may be picked up, as no later wait takes it
-/// (AG-16).
+/// lands, and the human withdraws the message. The message may be this
+/// wait's, or another's by the same name: it names it as one that may be
+/// picked up, as no later wait takes it (AG-16), and prints no withdraw of
+/// it.
 #[test]
 fn a_steady_wait_whose_unknown_pickup_lands_while_it_collects_again_does_not_lose_it() {
     let f = Forwarding::new();
@@ -2405,8 +2406,11 @@ fn a_steady_wait_whose_unknown_pickup_lands_while_it_collects_again_does_not_los
         Instant::now() < quiet,
         "landed after the quiet time: the test proves nothing"
     );
+    // The human withdraws it: no withdraw of a message the wait never
+    // printed is printed.
+    f.far(&["withdraw", &sent, "--as", "Ryan"]);
     // A third message wakes the wait to read while it still collects: the
-    // read finds the first picked up, by this wait.
+    // read finds the first picked up by this wait's name, and withdrawn.
     let third = message_to_lead(&f, "Third");
     let mut stdout = String::new();
     std::io::Read::read_to_string(&mut wait.stdout.take().unwrap(), &mut stdout).unwrap();

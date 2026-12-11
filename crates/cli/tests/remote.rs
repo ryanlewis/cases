@@ -2243,9 +2243,8 @@ fn a_pickup_applied_after_a_read_back_that_said_sent() {
 }
 
 /// A pickup with no answer and a failed read back, whose next read says
-/// sent and which lands just before the second try, refused as stale, may
-/// be this wait's, or another's by the same name: it is named, not
-/// printed.
+/// sent and which lands just before the second try, refused as stale, is
+/// still this wait's.
 #[test]
 fn a_pickup_applied_after_the_next_read_said_sent() {
     let (r, sent, wait) = holding_messages("20s", &["One"]);
@@ -2255,16 +2254,14 @@ fn a_pickup_applied_after_the_next_read_said_sent() {
     }
     let out = Output::from(wait.wait_with_output().unwrap());
     assert_eq!(rows_of(&r, &sent[0]), Some(2), "{out:?}");
-    assert!(!out.stdout.contains(&sent[0]), "{out:?}");
-    let named = format!("{}: may be picked up, but not printed:", sent[0]);
-    assert_eq!(out.stderr.matches(&named).count(), 1, "lost: {out:?}");
+    assert!(out.stdout.contains(&sent[0]), "lost: {out:?}");
 }
 
 /// As [`a_pickup_applied_after_the_next_read_said_sent`], with the second
 /// try refused by a failure of another sort: its read back finds the
-/// pickup by the wait's name, which it names, not prints.
+/// pickup by the wait's name, its own, which it prints.
 #[test]
-fn a_pickup_applied_before_a_second_try_that_failed_is_named() {
+fn a_pickup_applied_before_a_second_try_that_failed_is_printed() {
     let (r, sent, wait) = holding_messages("20s", &["One"]);
     r.fake.fault_event(Fault::Deferred);
     for _ in 0..3 {
@@ -2273,29 +2270,8 @@ fn a_pickup_applied_before_a_second_try_that_failed_is_named() {
     r.fake.fault_event(Fault::Status(500));
     let out = Output::from(wait.wait_with_output().unwrap());
     assert_eq!(rows_of(&r, &sent[0]), Some(2), "{out:?}");
-    assert!(!out.stdout.contains(&sent[0]), "{out:?}");
-    let named = format!("{}: may be picked up, but not printed:", sent[0]);
-    assert_eq!(out.stderr.matches(&named).count(), 1, "lost: {out:?}");
-}
-
-/// As [`a_pickup_applied_after_the_next_read_said_sent`], with the message
-/// withdrawn after the pickup landed: the wait prints no withdraw of a
-/// message it never printed, and names it.
-#[test]
-fn a_retried_pickup_that_landed_and_was_withdrawn_is_named_not_printed() {
-    let (r, sent, wait) = holding_messages("30s", &["One"]);
-    r.fake.fault_event(Fault::Deferred);
-    for _ in 0..3 {
-        r.fake.fault_after_event(Fault::Status(503));
-    }
-    assert!(soon(Duration::from_secs(25), || rows_of(&r, &sent[0]) == Some(2)));
-    let store = r.ids[0].clone();
-    r.ok(&["--store", &store, "withdraw", &sent[0], "--as", "Ryan"]);
-    let out = Output::from(wait.wait_with_output().unwrap());
-    assert_eq!(rows_of(&r, &sent[0]), Some(3), "{out:?}");
-    assert!(!out.stdout.contains(&sent[0]), "{out:?}");
-    let named = format!("{}: may be picked up, but not printed:", sent[0]);
-    assert_eq!(out.stderr.matches(&named).count(), 1, "{out:?}");
+    assert!(out.stdout.contains(&sent[0]), "lost: {out:?}");
+    assert!(!out.stderr.contains("may be picked up"), "{out:?}");
 }
 
 /// Of two messages, the first taken and the second of unknown outcome, the
