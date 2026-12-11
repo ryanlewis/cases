@@ -269,6 +269,73 @@ mod tests {
         assert_eq!(writes.0, [format!("4321 {started}\n").into_bytes()]);
     }
 
+    /// The file of a lock taken holds one whole line, the holder's pid and
+    /// when it started.
+    #[test]
+    fn a_lock_s_file_holds_its_holder_s_whole_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("cases.db");
+        let _held = take(&store, &[("label", "deploy".into())]).unwrap();
+        let file = super::dir(&store).unwrap().join(name("label", "deploy"));
+        let text = fs::read_to_string(file).unwrap();
+        let (pid, started) = text.strip_suffix('\n').unwrap().split_once(' ').unwrap();
+        assert_eq!(pid, process::id().to_string(), "{text:?}");
+        assert!(
+            !started.is_empty() && !started.contains(char::is_whitespace),
+            "{text:?}"
+        );
+    }
+
+    /// A lock let go says no holder, so that a refusal between the next
+    /// take and its line names no process that has ended, or a process
+    /// that has its pid since. So does each lock a take that was refused
+    /// had taken before the refusal.
+    #[test]
+    fn a_lock_let_go_names_no_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("cases.db");
+        let locks = super::dir(&store).unwrap();
+        drop(take(&store, &[("label", "deploy".into())]).unwrap());
+        assert_eq!(
+            fs::read_to_string(locks.join(name("label", "deploy"))).unwrap(),
+            ""
+        );
+        let held = take(&store, &[("label", "deploy".into())]).unwrap();
+        // The worker's lock comes first, and is taken before the refusal.
+        assert!(matches!(
+            take(
+                &store,
+                &[("worker", "w".into()), ("label", "deploy".into())]
+            ),
+            Err(Refusal::Held(_))
+        ));
+        assert_eq!(
+            fs::read_to_string(locks.join(name("worker", "w"))).unwrap(),
+            ""
+        );
+        drop(held);
+    }
+
+    /// Only a whole line names the holder: a line cut short, as a read
+    /// could find one being written, names none.
+    #[test]
+    fn only_a_whole_line_names_the_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lock");
+        let named = |text: &str| {
+            fs::write(&path, text).unwrap();
+            holder(&mut File::open(&path).unwrap())
+        };
+        assert_eq!(
+            named("42 2026-01-02T03:04:05Z\n"),
+            " (pid 42, since 2026-01-02T03:04:05Z)"
+        );
+        assert_eq!(named("42 2026-01-02T03:04:05Z"), "");
+        assert_eq!(named("42 2026-01-02"), "");
+        assert_eq!(named("42"), "");
+        assert_eq!(named(""), "");
+    }
+
     #[test]
     fn a_second_take_is_refused_naming_the_holder() {
         let dir = tempfile::tempdir().unwrap();
