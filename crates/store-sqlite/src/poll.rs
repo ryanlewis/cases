@@ -41,7 +41,7 @@ mod tests {
 
     use super::*;
     use crate::key::RowId;
-    use crate::testing::{create, note, scratch, sql};
+    use crate::testing::{create, not_utf8, note, scratch, sql};
 
     thread_local! {
         /// How many cases the reads of a [`counting`] poller have given,
@@ -163,13 +163,7 @@ mod tests {
         let mut poller = db.poller();
         poller.poll().unwrap();
         note(&db, key);
-        // The bytes of `{"body":"<ff>"}`.
-        sql(&db)
-            .execute(
-                "UPDATE events SET data = x'7b22626f6479223a22ff227d' WHERE case_key = ?1 AND seq = 2",
-                [key.sql()],
-            )
-            .unwrap();
+        not_utf8(&db, key, "data");
         let cases = poller.poll().unwrap();
         let case = cases[&key].as_ref().unwrap();
         assert_eq!(case.revision(), 2);
@@ -181,15 +175,7 @@ mod tests {
             let mut poller = db.poller();
             poller.poll().unwrap();
             note(&db, key);
-            sql(&db)
-                .execute(
-                    &format!(
-                        "UPDATE events SET {column} = CAST(x'ff' AS TEXT)
-                         WHERE case_key = ?1 AND seq = 2"
-                    ),
-                    [key.sql()],
-                )
-                .unwrap();
+            not_utf8(&db, key, column);
             let poll = poller.poll().map(Cases::len);
             assert!(matches!(poll, Err(Error::Sqlite(_))), "{column}: {poll:?}");
         }

@@ -290,7 +290,7 @@ mod tests {
     use cases_core::{Case, Category, Changes, Store, StoreError, Version};
 
     use crate::key::RowId;
-    use crate::testing::{count, create, event, note, scratch, sql};
+    use crate::testing::{count, create, event, not_utf8, note, scratch, sql};
     use crate::{Error, Key, Writer};
 
     #[test]
@@ -639,13 +639,7 @@ mod tests {
         let (_dir, db) = scratch();
         let key = create(&db);
         note(&db, key);
-        // The bytes of `{"body":"<ff>"}`.
-        sql(&db)
-            .execute(
-                "UPDATE events SET data = x'7b22626f6479223a22ff227d' WHERE case_key = ?1 AND seq = 2",
-                [key.sql()],
-            )
-            .unwrap();
+        not_utf8(&db, key, "data");
         let rows = db.rows(&key).unwrap().unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(
@@ -665,13 +659,7 @@ mod tests {
         let key = create(&db);
         let then = db.version().unwrap();
         note(&db, key);
-        // The bytes of `{"body":"<ff>"}`.
-        sql(&db)
-            .execute(
-                "UPDATE events SET data = x'7b22626f6479223a22ff227d' WHERE case_key = ?1 AND seq = 2",
-                [key.sql()],
-            )
-            .unwrap();
+        not_utf8(&db, key, "data");
         for since in [None, Some(&then)] {
             let changes = db.rows_since(since).unwrap();
             match (&changes, since) {
@@ -695,15 +683,7 @@ mod tests {
             let key = create(&db);
             let then = db.version().unwrap();
             note(&db, key);
-            sql(&db)
-                .execute(
-                    &format!(
-                        "UPDATE events SET {column} = CAST(x'ff' AS TEXT)
-                         WHERE case_key = ?1 AND seq = 2"
-                    ),
-                    [key.sql()],
-                )
-                .unwrap();
+            not_utf8(&db, key, column);
             for since in [None, Some(&then)] {
                 let read = db.rows_since(since);
                 assert!(
@@ -723,15 +703,7 @@ mod tests {
             let (_dir, db) = scratch();
             let key = create(&db);
             note(&db, key);
-            sql(&db)
-                .execute(
-                    &format!(
-                        "UPDATE events SET {column} = CAST(x'ff' AS TEXT)
-                         WHERE case_key = ?1 AND seq = 2"
-                    ),
-                    [key.sql()],
-                )
-                .unwrap();
+            not_utf8(&db, key, column);
             let read = db.rows(&key);
             assert!(matches!(read, Err(Error::Sqlite(_))), "{column}: {read:?}");
             let listed = db.list();
