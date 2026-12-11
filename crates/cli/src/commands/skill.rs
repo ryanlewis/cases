@@ -245,7 +245,7 @@ fn parts() -> Vec<(&'static str, &'static str)> {
 /// Installs the skill, asking before it replaces a different one.
 fn install(out: &mut impl Write, name: &str, path: Option<&Path>, yes: bool) -> Result<(), Error> {
     let dir = dir(name, path)?;
-    match installed(&dir, yes)? {
+    match status_for_install(&dir, yes)? {
         Status::Installed => {
             writeln!(
                 out,
@@ -271,7 +271,7 @@ fn write_skill(dir: &Path) -> Result<(), Error> {
 
 /// The status of the skill at `dir`. One that cannot be read counts as
 /// stale with `yes`, to be overwritten, and is refused without it.
-fn installed(dir: &Path, yes: bool) -> Result<Status, Error> {
+fn status_for_install(dir: &Path, yes: bool) -> Result<Status, Error> {
     match status(dir) {
         Ok(status) => Ok(status),
         Err(_) if yes => Ok(Status::Stale),
@@ -282,19 +282,27 @@ fn installed(dir: &Path, yes: bool) -> Result<Status, Error> {
     }
 }
 
-/// Asks on the terminal whether to replace the different skill at `dir`:
-/// refused with no terminal to ask on, or when the answer is no.
+/// Asks on the terminal whether to replace the different skill at `dir`.
 fn may_replace(dir: &Path) -> Result<(), Error> {
-    if !io::stdin().is_terminal() {
-        return Err(Error::new(format!(
+    ask(
+        Error::new(format!(
             "a different skill is installed at {}; pass -y to overwrite",
             dir.display()
-        )));
+        )),
+        &format!(
+            "A different skill is installed at {}. Overwrite?",
+            dir.display()
+        ),
+    )
+}
+
+/// Asks `question` on the terminal: refused with `no_terminal` when there
+/// is none to ask on, and as cancelled when the answer is no.
+fn ask(no_terminal: Error, question: &str) -> Result<(), Error> {
+    if !io::stdin().is_terminal() {
+        return Err(no_terminal);
     }
-    if !confirm(&format!(
-        "A different skill is installed at {}. Overwrite?",
-        dir.display()
-    ))? {
+    if !confirm(question)? {
         return Err(Error::new("cancelled"));
     }
     Ok(())
@@ -318,14 +326,10 @@ fn uninstall(
     }
     eprintln!("Will remove 1 file from {}:\n  - {FILE}", dir.display());
     if !yes {
-        if !io::stdin().is_terminal() {
-            return Err(Error::new(
-                "refusing to uninstall without a terminal to ask on; pass -y to confirm",
-            ));
-        }
-        if !confirm(&format!("Remove {name} skill at {}?", dir.display()))? {
-            return Err(Error::new("cancelled"));
-        }
+        ask(
+            Error::new("refusing to uninstall without a terminal to ask on; pass -y to confirm"),
+            &format!("Remove {name} skill at {}?", dir.display()),
+        )?;
     }
     fs::remove_file(&file).map_err(|error| in_dir(&dir, &error))?;
     // Only an empty directory is removed; one with other files stays.
