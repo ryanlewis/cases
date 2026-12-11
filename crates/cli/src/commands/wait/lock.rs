@@ -24,7 +24,20 @@ use crate::output;
 /// The locks one pickup wait holds, until it is dropped.
 #[derive(Debug)]
 pub(crate) struct Held {
-    _files: Vec<File>,
+    files: Vec<File>,
+}
+
+/// Empties each file before its lock is let go, so that a file names its
+/// holder only while it is held: a refusal between the next take and its
+/// line then names no process that has ended, or one that has its pid
+/// since. A wait that dies without this, such as by a signal, leaves its
+/// line until the next take writes its own.
+impl Drop for Held {
+    fn drop(&mut self) {
+        for file in &self.files {
+            let _ = file.set_len(0);
+        }
+    }
 }
 
 /// What a lock is on: a label, a worker or an id, and its text.
@@ -72,7 +85,9 @@ pub(crate) fn take(store: &Path, scopes: &[Scope]) -> Result<Held, Refusal> {
     let mut scopes = scopes.to_vec();
     scopes.sort();
     scopes.dedup();
-    let mut files = Vec::new();
+    // Held as each is taken, so that a refusal empties and lets go of those
+    // taken before it.
+    let mut held = Held { files: Vec::new() };
     for (what, text) in &scopes {
         let path = dir.join(name(what, text));
         let failed = |error: std::io::Error| {
@@ -101,16 +116,16 @@ pub(crate) fn take(store: &Path, scopes: &[Scope]) -> Result<Held, Refusal> {
             .and_then(|()| file.seek(SeekFrom::Start(0)))
             .and_then(|_| say_holder(&mut file, process::id(), &started))
             .map_err(failed)?;
-        files.push(file);
+        held.files.push(file);
     }
-    Ok(Held { _files: files })
+    Ok(held)
 }
 
 /// Writes who holds a lock, the process `pid` since `started`, to its
-/// `file`, built first and written in one write: a second wait that reads
-/// the file as it is written finds it empty or whole, never a pid with no
-/// time or a time cut short. A formatted write would make a write of each
-/// piece.
+/// `file`, built first and written in one write, where a formatted write
+/// would make a write of each piece: a second wait that reads the file as it
+/// is written then finds it empty or whole, as file systems mostly give a
+/// short write. Where one does not, [`holder`] takes only a whole line.
 fn say_holder(file: &mut impl Write, pid: u32, started: &Time) -> std::io::Result<()> {
     file.write_all(format!("{pid} {started}\n").as_bytes())
 }
@@ -138,13 +153,17 @@ fn name(what: &str, text: &str) -> String {
 
 /// Who holds the lock on `file`, as its holder wrote it: ` (pid <pid>, since
 /// <time>)`, or nothing when the file does not say, such as just after the
-/// lock was taken.
+/// lock was taken, or says it by half: only a whole line, ending in a
+/// newline, names the holder.
 fn holder(file: &mut File) -> String {
     let mut text = String::new();
     if file.read_to_string(&mut text).is_err() {
         return String::new();
     }
-    match text.trim().split_once(' ') {
+    let Some(line) = text.strip_suffix('\n') else {
+        return String::new();
+    };
+    match line.trim().split_once(' ') {
         Some((pid, since)) if pid.parse::<u32>().is_ok() && !since.is_empty() => {
             format!(" (pid {pid}, since {since})")
         }
@@ -301,18 +320,13 @@ mod tests {
             ""
         );
         let held = take(&store, &[("label", "deploy".into())]).unwrap();
-        // The worker's lock comes first, and is taken before the refusal.
+        // The id's lock comes first, as the scopes are taken in order, and
+        // is taken before the refusal.
         assert!(matches!(
-            take(
-                &store,
-                &[("worker", "w".into()), ("label", "deploy".into())]
-            ),
+            take(&store, &[("label", "deploy".into()), ("id", "x".into())]),
             Err(Refusal::Held(_))
         ));
-        assert_eq!(
-            fs::read_to_string(locks.join(name("worker", "w"))).unwrap(),
-            ""
-        );
+        assert_eq!(fs::read_to_string(locks.join(name("id", "x"))).unwrap(), "");
         drop(held);
     }
 
