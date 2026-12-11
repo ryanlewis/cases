@@ -110,9 +110,10 @@ fn read_then_write(script: &str, after: impl FnOnce(&Path)) -> usize {
 
 /// Waits up to 5 s for the child whose pid the script wrote to `$LOG.pid`
 /// in `dir` to exit, and leaves it for the pipe to reap: the test's
-/// process is its parent, so it can look without taking its status. A
-/// child the pipe reaped already, when it looked at the connection as it
-/// went back to the pool, had exited.
+/// process is its parent, so it can look without taking its status, as
+/// the pipe itself does on Linux. A child reaped already, by the pipe
+/// elsewhere as it looked at the connection going back to the pool, had
+/// exited.
 fn child_exited(dir: &Path) {
     use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     let pid = Pid::from_raw(log_pid(dir)).expect("a pid");

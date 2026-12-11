@@ -58,8 +58,4 @@ exclude_re = [
     # Equivalent: the wait options are distinct bits, so `^` gives what `|`
     # does.
     'replace \| with \^ in Pipe::status',
-    # Built only on systems other than Linux, where the tests do not run.
-    # Matched by its line, as Linux's `status` has the same name and its
-    # tests kill its mutants; move this if the line does.
-    'pipe\.rs:446:9: replace Pipe::status',
 ]

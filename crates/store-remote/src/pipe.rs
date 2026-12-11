@@ -408,44 +408,59 @@ impl Pipe {
         }
     }
 
-    /// The child's status, once it has exited, waiting up to `grace`. The
-    /// child is left unreaped on Linux, where its tests run: its id is then
-    /// its own until [`Pipe::kill`] reaps it, after killing its group.
-    /// Elsewhere reading it reaps it, and its group is not killed after.
+    /// The child's status, once it has exited, waiting up to `grace`, or
+    /// `None` when it has not, or cannot be read. On Linux, where its tests
+    /// run, the child is left unreaped: its id is then its own until
+    /// [`Pipe::kill`] reaps it, after killing its group. Elsewhere reading
+    /// it reaps it, and its group is not killed after, so what it started
+    /// can outlast a child that exited on its own there. Only the status's
+    /// [`code`](ExitStatus::code) is read.
     fn exited(&mut self, grace: Duration) -> Option<ExitStatus> {
         let until = Instant::now() + grace;
         loop {
             match self.status() {
                 Some(status) => return Some(status),
-                None if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+                None if !self.reaped && Instant::now() < until => {
+                    thread::sleep(Duration::from_millis(10));
+                }
                 None => return None,
             }
         }
     }
 
-    /// The child's status, if it has exited, read without reaping it.
-    #[cfg(target_os = "linux")]
+    /// The child's status, if it has exited: read without reaping it on
+    /// Linux, and reaping it elsewhere. A child whose status cannot be read,
+    /// such as one something else reaped, counts as reaped, so that its id,
+    /// which may now be another's, is not used again.
     fn status(&mut self) -> Option<ExitStatus> {
-        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-        use std::os::unix::process::ExitStatusExt;
-        let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-        let found = waitid(WaitId::Pid(Pid::from_child(&self.child)), options).ok()??;
-        // As wait(2) encodes them: the code in the second byte, or the
-        // signal in the first.
-        let raw = match (found.exit_status(), found.terminating_signal()) {
-            (Some(code), _) => code << 8,
-            (None, Some(signal)) => signal,
-            (None, None) => return None,
-        };
-        Some(ExitStatus::from_raw(raw))
-    }
-
-    /// The child's status, if it has exited, which reaps it.
-    #[cfg(not(target_os = "linux"))]
-    fn status(&mut self) -> Option<ExitStatus> {
-        let status = self.child.try_wait().ok()??;
-        self.reaped = true;
-        Some(status)
+        #[cfg(target_os = "linux")]
+        {
+            use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+            use std::os::unix::process::ExitStatusExt;
+            let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+            let found = match waitid(WaitId::Pid(Pid::from_child(&self.child)), options) {
+                Ok(found) => found?,
+                Err(rustix::io::Errno::INTR) => return None,
+                Err(_) => {
+                    self.reaped = true;
+                    return None;
+                }
+            };
+            // As wait(2) encodes them: the code in the second byte, or the
+            // signal in the first.
+            let raw = match (found.exit_status(), found.terminating_signal()) {
+                (Some(code), _) => code << 8,
+                (None, Some(signal)) => signal,
+                (None, None) => return None,
+            };
+            Some(ExitStatus::from_raw(raw))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let status = self.child.try_wait().ok()??;
+            self.reaped = true;
+            Some(status)
+        }
     }
 
     /// Whether the child is there still, between exchanges: its stdout has
@@ -794,11 +809,13 @@ impl Transport for Pipe {
 impl Drop for Pipe {
     /// Closes the child's stdin, which ends `cases dial-stdio`, gives the
     /// child a little time to exit, and then kills its process group, its
-    /// own (it was started in one), whether it exited or not (on Linux;
-    /// elsewhere only if it had not), so that what it started goes too, such as the commands of an `exec:` forward's
-    /// shell that did not exec the last. The group is killed before the
-    /// child is reaped, while its id cannot be another's, and the child
-    /// itself too, in case it left the group.
+    /// own (it was started in one), so that what it started goes too, such
+    /// as the commands of an `exec:` forward's shell that did not exec the
+    /// last. On Linux the group is killed whether the child exited or not;
+    /// elsewhere only if it had not, as its status cannot be read there
+    /// without reaping it. The group is killed before the child is reaped,
+    /// while its id cannot be another's, and the child itself too, in case
+    /// it left the group.
     ///
     /// A child with a write not done in time is killed at once: the write's
     /// thread holds its stdin, so the child would not see it close, and any
@@ -836,14 +853,14 @@ impl Pipe {
     /// killed only while the child is not reaped, while its id cannot be
     /// another's.
     fn kill(&mut self) {
-        #[cfg(unix)]
         if !self.reaped {
+            #[cfg(unix)]
             let _ = rustix::process::kill_process_group(
                 rustix::process::Pid::from_child(&self.child),
                 rustix::process::Signal::KILL,
             );
+            let _ = self.child.kill();
         }
-        let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
@@ -1006,12 +1023,40 @@ mod tests {
             thread::sleep(Duration::from_millis(5));
         };
         drop(pipe);
-        let pid = rustix::process::Pid::from_raw(pid).unwrap();
+        // Killed, it is gone, or a zombie where nothing reaps it, as in a
+        // container whose first process does not.
+        let running = || {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+                stat.rsplit_once(") ")
+                    .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+            })
+        };
         let until = Instant::now() + Duration::from_secs(2);
-        while rustix::process::test_kill_process(pid).is_ok() {
-            assert!(Instant::now() < until, "{pid:?} is still running");
+        while running() {
+            assert!(Instant::now() < until, "{pid} is still running");
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// A child something else reaped has no status to read: it counts as
+    /// reaped at once, so that its id, which may now be another's, is not
+    /// waited on through the grace, nor its group killed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_child_reaped_by_something_else_counts_as_reaped_at_once() {
+        use rustix::process::{Pid, WaitOptions, waitpid};
+        let dial = Arc::new(Dial::new("true", "exec:true"));
+        let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
+        let pid = Pid::from_child(&pipe.child);
+        waitpid(Some(pid), WaitOptions::empty()).unwrap();
+        let start = Instant::now();
+        assert!(pipe.exited(Duration::from_secs(5)).is_none());
+        assert!(pipe.reaped);
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     /// A pipe that is not stuck closes the child's stdin, and gives it its
