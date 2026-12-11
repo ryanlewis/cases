@@ -2257,6 +2257,23 @@ fn a_pickup_applied_after_the_next_read_said_sent() {
     assert!(out.stdout.contains(&sent[0]), "lost: {out:?}");
 }
 
+/// As [`a_pickup_applied_after_the_next_read_said_sent`], with the second
+/// try refused by a failure of another sort: its read back finds the
+/// pickup by the wait's name, its own, which it prints.
+#[test]
+fn a_pickup_applied_before_a_second_try_that_failed_is_printed() {
+    let (r, sent, wait) = holding_messages("20s", &["One"]);
+    r.fake.fault_event(Fault::Deferred);
+    for _ in 0..3 {
+        r.fake.fault_after_event(Fault::Status(503));
+    }
+    r.fake.fault_event(Fault::Status(500));
+    let out = Output::from(wait.wait_with_output().unwrap());
+    assert_eq!(rows_of(&r, &sent[0]), Some(2), "{out:?}");
+    assert!(out.stdout.contains(&sent[0]), "lost: {out:?}");
+    assert!(!out.stderr.contains("may be picked up"), "{out:?}");
+}
+
 /// Of two messages, the first taken and the second of unknown outcome, the
 /// second is printed or, at the least, named.
 #[test]
