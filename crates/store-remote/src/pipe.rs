@@ -303,44 +303,14 @@ impl Pipe {
         let mut stdout = child.stdout.take().ok_or_else(|| no_pipe("stdout"))?;
         let mut stderr = child.stderr.take().ok_or_else(|| no_pipe("stderr"))?;
         let (send, stdout_chunks) = mpsc::channel();
-        thread::spawn(move || {
-            let mut buf = vec![0; 16 * 1024];
-            loop {
-                // A read the child's stdout fails ends the connection, as
-                // its end does: the request is sent again, if it may be.
-                match stdout.read(&mut buf) {
-                    Ok(0) => return,
-                    Ok(n) => {
-                        if send.send(Ok(buf[..n].to_vec())).is_err() {
-                            return;
-                        }
-                    }
-                    Err(error) => {
-                        let _ = send.send(Err(error));
-                        return;
-                    }
-                }
-            }
-        });
+        thread::spawn(move || read_stdout(&mut stdout, &send));
         let kept = Arc::new(Mutex::new(Vec::new()));
         let keeping = Arc::clone(&kept);
         let (ending, stderr_ended) = mpsc::channel::<()>();
         thread::spawn(move || {
             // Dropped when the thread ends, which tells `closed` so.
             let _ending = ending;
-            let mut buf = [0; 1024];
-            loop {
-                let n = match stderr.read(&mut buf) {
-                    Ok(0) => return,
-                    Ok(n) => n,
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => return,
-                };
-                let mut kept = keeping.lock().unwrap_or_else(PoisonError::into_inner);
-                kept.extend_from_slice(&buf[..n]);
-                let over = kept.len().saturating_sub(STDERR_KEPT);
-                kept.drain(..over);
-            }
+            keep_stderr(&mut stderr, &keeping);
         });
         Ok(Pipe {
             dial: Arc::clone(dial),
@@ -589,6 +559,45 @@ fn answer_in(got: &[u8], limit: u64) -> Result<Option<(u16, Vec<u8>)>, ureq::Err
         return Ok(None);
     }
     Ok(Some((status, got[start..start + length].to_vec())))
+}
+
+/// Sends what the child's `stdout` gives, chunk by chunk, until it ends or
+/// nobody takes it. A read that fails ends the connection, as its end
+/// does: the request is sent again, if it may be.
+fn read_stdout(stdout: &mut impl Read, send: &Sender<io::Result<Vec<u8>>>) {
+    let mut buf = vec![0; 16 * 1024];
+    loop {
+        match stdout.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => {
+                if send.send(Ok(buf[..n].to_vec())).is_err() {
+                    return;
+                }
+            }
+            Err(error) => {
+                let _ = send.send(Err(error));
+                return;
+            }
+        }
+    }
+}
+
+/// Keeps the last [`STDERR_KEPT`] bytes the child's `stderr` gives in
+/// `kept`, until it ends.
+fn keep_stderr(stderr: &mut impl Read, kept: &Mutex<Vec<u8>>) {
+    let mut buf = [0; 1024];
+    loop {
+        let n = match stderr.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return,
+        };
+        let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.extend_from_slice(&buf[..n]);
+        let over = kept.len().saturating_sub(STDERR_KEPT);
+        kept.drain(..over);
+    }
 }
 
 /// The status and the body's length the answer's `head` gives, read
