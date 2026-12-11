@@ -72,11 +72,16 @@ impl Home {
 
     /// Starts `cases` with `args`, its stderr read as it comes.
     fn start(&self, args: &[&str]) -> Running {
+        self.start_to(args, Stdio::piped())
+    }
+
+    /// As [`Home::start`], with stdout sent to `stdout`.
+    fn start_to(&self, args: &[&str], stdout: impl Into<Stdio>) -> Running {
         let mut child = spawn(
             self.env
                 .command(args)
                 .stdin(Stdio::null())
-                .stdout(Stdio::piped())
+                .stdout(stdout)
                 .stderr(Stdio::piped()),
         );
         let stderr = child.stderr.take().unwrap();
@@ -599,6 +604,65 @@ fn an_exchange_rides_out_a_503_and_a_lost_answer_names_the_token_page() {
     assert!(!home.credentials().exists());
 }
 
+/// An exchange the server refuses ends the sign-in with why: a code it
+/// will not take, or anything else, by the server's own words.
+#[test]
+fn an_exchange_the_server_refuses_says_why() {
+    for (fault, says) in [
+        (
+            Fault::Refuse(400, "invalid_grant"),
+            "the server refused the sign-in's code (the fake refused): run cases login again",
+        ),
+        (
+            Fault::Refuse(400, "request"),
+            "the server refused the request: the fake refused",
+        ),
+    ] {
+        let home = Home::new();
+        let running = home.start(&["login", "--no-browser"]);
+        let url = running.url();
+        home.fake.fault(fault);
+        let page = browse(&home.fake.approve(&url).unwrap());
+        let out = running.finish();
+        assert_eq!(out.code, 1, "{out:?}");
+        assert!(page.contains("The sign-in failed"), "{page}");
+        assert_eq!(
+            out.stderr.lines().last().unwrap(),
+            format!("Error: {}: {says}", home.fake.url()),
+            "{out:?}"
+        );
+        assert!(!home.credentials().exists());
+    }
+}
+
+/// Over ssh, with no display to open a browser on, the sign-in says to use
+/// --device; with a display (off macOS, where there is always one), or not
+/// over ssh, it does not.
+#[test]
+fn over_ssh_with_no_display_the_sign_in_points_at_device() {
+    const HINT: &str = "No browser on this machine? Run cases login --device instead.\n";
+    // The command's environment starts empty, so DISPLAY is set only here.
+    let stderr = |vars: &[(&str, &str)]| {
+        let mut home = Home::new();
+        for (name, value) in vars {
+            home.env.set(name, value);
+        }
+        let running = home.start(&["login", "--no-browser"]);
+        let url = running.url();
+        let page = browse(&home.fake.approve(&url).unwrap());
+        let out = running.finish();
+        assert_eq!(out.code, 0, "{out:?}");
+        assert!(page.contains("Signed in as ryan."), "{page}");
+        out.stderr
+    };
+    let ssh = ("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22");
+    assert!(stderr(&[ssh]).contains(HINT));
+    assert!(!stderr(&[]).contains(HINT));
+    if !cfg!(target_os = "macos") {
+        assert!(!stderr(&[ssh, ("DISPLAY", ":0")]).contains(HINT));
+    }
+}
+
 #[test]
 fn signing_in_again_revokes_the_token_it_replaces() {
     let home = Home::new();
@@ -742,6 +806,198 @@ fn slow_down_widens_the_device_s_interval() {
         "{:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn a_device_start_the_server_refuses_exits_1() {
+    for (fault, want) in [
+        (
+            Fault::Rate(None),
+            "too many sign-ins are waiting on the server; try again in a few minutes",
+        ),
+        (
+            Fault::Refuse(400, "request"),
+            "the server refused the request: the fake refused",
+        ),
+    ] {
+        let home = Home::new();
+        home.fake.fault(fault);
+        let out = home.run(&["login", "--device"]);
+        assert_eq!(out.code, 1, "{out:?}");
+        assert!(
+            out.stderr
+                .ends_with(&format!("Error: {}: {want}\n", home.fake.url())),
+            "{out:?}"
+        );
+        assert!(home.fake.user_codes().is_empty());
+        assert!(home.minted().is_empty());
+        assert!(!home.credentials().exists());
+    }
+}
+
+#[test]
+fn a_device_code_that_runs_out_ends_without_a_poll() {
+    let home = Home::new();
+    // The start's answer gives the code a second to live.
+    home.fake.fault(Fault::Body(
+        serde_json::json!({
+            "device_code": "ac_fake.device0",
+            "user_code": "BBBB-BBBB",
+            "verification_uri": format!("{}/device", home.fake.url()),
+            "interval": 1,
+            "expires_in": 1,
+        })
+        .to_string(),
+    ));
+    let out = home.run(&["login", "--device"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("The code lasts 1 minute. Type it only if you started this sign-in."),
+        "{out:?}"
+    );
+    assert!(
+        out.stderr.ends_with(
+            "Error: the code ran out before it was approved: run cases login --device again\n"
+        ),
+        "{out:?}"
+    );
+    assert!(
+        !home
+            .fake
+            .lines()
+            .iter()
+            .any(|line| line.starts_with("POST /v1/cli/device/token ")),
+        "{:?}",
+        home.fake.lines()
+    );
+    assert!(!home.credentials().exists());
+}
+
+#[test]
+fn a_device_poll_that_fails_warns_once_and_polls_on() {
+    let home = Home::new();
+    let running = home.start(&["login", "--device"]);
+    let code = home.user_code();
+    // A lost answer and a server's failure, then the approval.
+    home.fake.fault(Fault::Hangup);
+    home.fake.fault(Fault::Status(500));
+    home.fake.approve_device(&code).unwrap();
+    let out = running.finish();
+    assert_eq!(out.code, 0, "{out:?}");
+    // The lost answer is warned of once; the server's failure after it is not.
+    let url = home.fake.url();
+    let warnings: Vec<&str> = out
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("warning: "))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{out:?}");
+    assert!(
+        warnings[0].starts_with(&format!("warning: {url}: could not reach {url}: ")),
+        "{out:?}"
+    );
+    assert!(
+        warnings[0].ends_with("; polling again until the code runs out"),
+        "{out:?}"
+    );
+    assert!(out.stdout.starts_with("Signed in to "), "{out:?}");
+    assert!(home.credentials().exists());
+}
+
+#[test]
+fn a_device_poll_the_server_refuses_exits_1() {
+    for (fault, want) in [
+        (
+            Fault::Refuse(400, "invalid_grant"),
+            "the server refused the sign-in: the fake refused",
+        ),
+        (Fault::Garbage, "the server's answer (200) is not the API's"),
+    ] {
+        let home = Home::new();
+        let running = home.start(&["login", "--device"]);
+        let code = home.user_code();
+        home.fake.fault(fault);
+        home.fake.approve_device(&code).unwrap();
+        let out = running.finish();
+        assert_eq!(out.code, 1, "{out:?}");
+        assert!(
+            out.stderr
+                .contains(&format!("Error: {}: {want}", home.fake.url())),
+            "{out:?}"
+        );
+        assert!(home.minted().is_empty());
+        assert!(!home.credentials().exists());
+    }
+}
+
+#[test]
+fn a_token_file_that_cannot_be_written_revokes_the_new_token() {
+    let home = Home::new();
+    let path = home.env.path("token");
+    fs::write(&path, "an old token\n").unwrap();
+    let file = path.to_str().unwrap();
+    let running = home.start(&["login", "--device", "--file", file, "--force"]);
+    // A directory where the temporary file beside it would go.
+    let partial = home.env.path(&format!("token.{}.tmp", running.child.id()));
+    fs::create_dir(&partial).unwrap();
+    home.fake.approve_device(&home.user_code()).unwrap();
+    let out = running.finish();
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(
+        out.stderr.contains(&format!("{file} cannot be written: ")),
+        "{out:?}"
+    );
+    assert!(
+        out.stderr
+            .contains("Nothing was kept, and the new token is revoked."),
+        "{out:?}"
+    );
+    assert!(home.minted()[0].revoked);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "an old token\n");
+    assert!(partial.is_dir());
+    assert!(out.stdout.is_empty(), "{out:?}");
+}
+
+/// A sign-in whose last word cannot be printed exits 1, but has taken
+/// effect all the same: the new token is written to the file, or kept
+/// with the one it replaces revoked.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sign_in_that_cannot_print_exits_1() {
+    for file in [false, true] {
+        let home = Home::new();
+        let old = mint(&home.fake);
+        keep_login(&home, &old, None);
+        let path = home.env.path("token");
+        let mut args = vec!["login", "--device"];
+        if file {
+            args.extend(["--file", path.to_str().unwrap()]);
+        }
+        let running = home.start_to(&args, fs::File::create("/dev/full").unwrap());
+        home.fake.approve_device(&home.user_code()).unwrap();
+        let out = running.finish();
+        assert_eq!(out.code, 1, "{out:?}");
+        assert!(out.stderr.contains("No space left on device"), "{out:?}");
+        let minted = home.minted();
+        assert_eq!(minted.len(), 2, "{minted:?}");
+        let new = &minted[1];
+        assert!(!new.revoked, "{minted:?}");
+        let kept = fs::read_to_string(home.credentials()).unwrap();
+        if file {
+            // The token is in the file, and the login is left alone.
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                format!("{}\n", new.token)
+            );
+            assert!(!minted[0].revoked, "{minted:?}");
+            assert!(kept.contains(&old) && !kept.contains(&new.token));
+        } else {
+            // The new token is kept, and the old one revoked.
+            assert!(minted[0].revoked, "{minted:?}");
+            assert!(kept.contains(&new.token) && !kept.contains(&old));
+        }
+    }
 }
 
 #[test]

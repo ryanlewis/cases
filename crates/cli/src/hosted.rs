@@ -629,6 +629,32 @@ pub(crate) fn forget_account(server: &Server, token: &Token) -> Result<bool, Err
     if kept_list(server, token).is_none() {
         return Ok(false);
     }
+    remove_list(server)
+}
+
+/// Removes the kept list for `server`, whatever token it was read with, and
+/// gives whether there was one: for `cases logout` with no stored login.
+/// A list kept for another server on the same host, such as `http://` for
+/// `https://`, is left.
+///
+/// # Errors
+///
+/// When the list is there and cannot be removed.
+pub(crate) fn forget_list(server: &Server) -> Result<bool, Error> {
+    let Ok(path) = list_path(server) else {
+        return Ok(false);
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return Ok(false);
+    };
+    match serde_json::from_str::<List>(&text) {
+        Ok(list) if list.server == server.as_str() => remove_list(server),
+        _ => Ok(false),
+    }
+}
+
+/// Removes the kept list for `server`, and gives whether there was one.
+fn remove_list(server: &Server) -> Result<bool, Error> {
     let path = list_path(server)?;
     match fs::remove_file(&path) {
         Ok(()) => Ok(true),
