@@ -497,7 +497,7 @@ pub(crate) fn base_dir(var: &str, under: &[&str]) -> Option<PathBuf> {
 /// `home` joined with `under`, or `None` when there is neither. An empty or
 /// relative `value` or `home` counts as unset, as the XDG Base Directory
 /// spec says of the variable, and as systemd does of both.
-fn base_dir_from(
+pub(crate) fn base_dir_from(
     value: Option<OsString>,
     home: Option<PathBuf>,
     under: &[&str],
