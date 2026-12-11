@@ -409,9 +409,9 @@ impl Pipe {
     }
 
     /// The child's status, once it has exited, waiting up to `grace`. The
-    /// child is left unreaped where the system lets its status be read so,
-    /// on Linux and macOS: its id is then its own until [`Pipe::kill`]
-    /// reaps it, after killing its group.
+    /// child is left unreaped on Linux, where its tests run: its id is then
+    /// its own until [`Pipe::kill`] reaps it, after killing its group.
+    /// Elsewhere reading it reaps it, and its group is not killed after.
     fn exited(&mut self, grace: Duration) -> Option<ExitStatus> {
         let until = Instant::now() + grace;
         loop {
@@ -424,7 +424,7 @@ impl Pipe {
     }
 
     /// The child's status, if it has exited, read without reaping it.
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(target_os = "linux")]
     fn status(&mut self) -> Option<ExitStatus> {
         use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
         use std::os::unix::process::ExitStatusExt;
@@ -441,7 +441,7 @@ impl Pipe {
     }
 
     /// The child's status, if it has exited, which reaps it.
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(target_os = "linux"))]
     fn status(&mut self) -> Option<ExitStatus> {
         let status = self.child.try_wait().ok()??;
         self.reaped = true;
@@ -794,8 +794,8 @@ impl Transport for Pipe {
 impl Drop for Pipe {
     /// Closes the child's stdin, which ends `cases dial-stdio`, gives the
     /// child a little time to exit, and then kills its process group, its
-    /// own (it was started in one), whether it exited or not, so that what
-    /// it started goes too, such as the commands of an `exec:` forward's
+    /// own (it was started in one), whether it exited or not (on Linux;
+    /// elsewhere only if it had not), so that what it started goes too, such as the commands of an `exec:` forward's
     /// shell that did not exec the last. The group is killed before the
     /// child is reaped, while its id cannot be another's, and the child
     /// itself too, in case it left the group.
@@ -984,7 +984,7 @@ mod tests {
     /// A child that exits on its own once its stdin closes, leaving what it
     /// started running, still has its process group killed: the group is
     /// killed before the child is reaped, whether it exited or not.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn what_a_child_started_is_killed_when_the_child_exits_on_its_own() {
         let dir = tempfile::tempdir().unwrap();
