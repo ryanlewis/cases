@@ -208,9 +208,10 @@ struct Stdin {
     requests: Sender<Vec<u8>>,
     /// In a mutex for the same reason as the pipe's `stdout`.
     written: Mutex<Receiver<io::Result<()>>>,
-    /// Set once a write was not done in time. Its bytes may be in the pipe
-    /// in part, so the child cannot take another request: each later write
-    /// fails at once.
+    /// Set once a write was not done in time, or its answer did not come in
+    /// time. The write's bytes may be in the pipe in part, or the answer may
+    /// come late, so the child cannot take another request: each later
+    /// write fails at once.
     stuck: bool,
 }
 
@@ -377,6 +378,15 @@ impl Pipe {
         }
     }
 
+    /// Marks the request on its way as given up on, when its answer did not
+    /// come in time, as a write not done in time is: the pipe takes no
+    /// other, and its child is killed at once when it is dropped.
+    fn give_up(&mut self) {
+        if let Some(stdin) = self.stdin.as_mut() {
+            stdin.stuck = true;
+        }
+    }
+
     /// The child's status, once it has exited, waiting up to `grace`.
     fn exited(&mut self, grace: Duration) -> Option<ExitStatus> {
         let until = Instant::now() + grace;
@@ -458,6 +468,7 @@ impl Pipe {
                     return Err(ureq::Error::Io(error));
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    self.give_up();
                     return Err(ureq::Error::Timeout(ureq::Timeout::Global));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -662,6 +673,7 @@ impl Transport for Pipe {
                     return Err(ureq::Error::Io(error));
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    self.give_up();
                     return Err(ureq::Error::Timeout(timeout.reason));
                 }
                 Err(RecvTimeoutError::Disconnected) => {
@@ -717,6 +729,8 @@ impl Drop for Pipe {
     /// A child with a write not done in time is killed at once: the write's
     /// thread holds its stdin, so the child would not see it close, and any
     /// grace is only time in which a request given up on could still land.
+    /// So is a child whose answer did not come in time, for the second
+    /// reason.
     fn drop(&mut self) {
         let stuck = self.stdin.as_ref().is_some_and(|stdin| stdin.stuck);
         self.stdin = None;
@@ -756,6 +770,27 @@ mod tests {
             assert!(
                 matches!(written, Err(ureq::Error::Timeout(_))),
                 "{written:?}"
+            );
+            let start = Instant::now();
+            drop(pipe);
+            start.elapsed() < CLOSE_GRACE
+        });
+        assert!(inside);
+    }
+
+    /// A request small enough to fit in the pipe is written at once, but
+    /// an answer not read in time gives it up all the same: its child is
+    /// killed at once too, with no grace in which it could yet land.
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_whose_answer_timed_out_kills_its_child_at_once() {
+        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args(["30"]));
+        let inside = (0..3).any(|_| {
+            let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
+            let exchanged = pipe.exchange(b"GET / HTTP/1.1\r\n\r\n", Duration::from_millis(50), 10);
+            assert!(
+                matches!(exchanged, Err(ureq::Error::Timeout(_))),
+                "{exchanged:?}"
             );
             let start = Instant::now();
             drop(pipe);
