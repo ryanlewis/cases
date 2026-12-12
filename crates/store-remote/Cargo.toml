@@ -26,7 +26,7 @@ hosted = [
 cases-core = { path = "../core" }
 # The operating system's random bytes, for a sign-in's PKCE verifier and
 # state. Only with `hosted`.
-getrandom = { version = "=0.4.3", optional = true }
+getrandom = { version = "=0.4.4", optional = true }
 # SHA-256, for the PKCE challenge (S256). Only with `hosted`.
 sha2 = { version = "=0.11.3", optional = true }
 # The wire shapes.
