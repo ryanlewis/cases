@@ -126,7 +126,7 @@ sha2 = "=0.11.3"
 # A home and a store of its own for each test.
 tempfile = "=3.27.0"
 # Time that a test moves by hand, for serve's timeouts.
-tokio = { version = "=1.54.1", features = ["io-util", "macros", "rt", "test-util"] }
+tokio = { version = "=1.54.2", features = ["io-util", "macros", "rt", "test-util"] }
 # The type strip's own tests (tests/strip.rs), and the check that what the
 # page serves is JavaScript. The same pins as the build's.
 oxc_allocator = "=0.161.0"
