@@ -14,7 +14,7 @@
     "marked": "18.0.14",
     "mermaid": "12.3.0",
     "preact": "10.29.8",
-    "preact-render-to-string": "6.8.3",
+    "preact-render-to-string": "6.8.4",
     "type-fest": "6.0.3",
     "typescript": "7.0.2"
   }
