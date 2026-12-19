@@ -106,11 +106,11 @@ security-framework = { version = "=3.7.0", default-features = false, optional = 
 # leaving the JavaScript the browser runs. Pinned with `=`: oxc's API changes
 # between minor versions, so each bump is a deliberate one.
 [build-dependencies]
-oxc_allocator = "=0.161.0"
-oxc_ast = "=0.161.0"
-oxc_ast_visit = "=0.161.0"
-oxc_parser = "=0.161.0"
-oxc_span = "=0.161.0"
+oxc_allocator = "=0.163.0"
+oxc_ast = "=0.163.0"
+oxc_ast_visit = "=0.163.0"
+oxc_parser = "=0.163.0"
+oxc_span = "=0.163.0"
 # build.rs gzips the vendored mermaid (web/static/vendor/mermaid/).
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 
@@ -120,7 +120,7 @@ cases-vectors = { path = "../vectors" }
 # One test for each vector.
 libtest-mimic = "=0.8.2"
 # Raw rows in a store, as a hand edit or a newer cases could write them.
-rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled"] }
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 # To check the vendored files and the page's policy against their hashes.
 sha2 = "=0.11.3"
 # A home and a store of its own for each test.
@@ -129,11 +129,11 @@ tempfile = "=3.27.0"
 tokio = { version = "=1.54.2", features = ["io-util", "macros", "rt", "test-util"] }
 # The type strip's own tests (tests/strip.rs), and the check that what the
 # page serves is JavaScript. The same pins as the build's.
-oxc_allocator = "=0.161.0"
-oxc_ast = "=0.161.0"
-oxc_ast_visit = "=0.161.0"
-oxc_parser = "=0.161.0"
-oxc_span = "=0.161.0"
+oxc_allocator = "=0.163.0"
+oxc_ast = "=0.163.0"
+oxc_ast_visit = "=0.163.0"
+oxc_parser = "=0.163.0"
+oxc_span = "=0.163.0"
 
 [lints]
 workspace = true
