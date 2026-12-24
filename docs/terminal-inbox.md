@@ -1,6 +1,6 @@
 # The terminal inbox
 
-`cases tui` shows the inbox in the terminal: the list of cases on the left and the selected case on the right. It has the same five filters as the [web inbox](web-inbox.md): inbox, in flight, done, all and briefings. It reads the store again every second. On a narrow terminal it shows one pane at a time.
+`cases tui` shows the inbox in the terminal: the list of cases on the left and the selected case on the right. It has the same five filters as the [web inbox](web-inbox.md): inbox, in flight, done, all and briefings. It reads the store again every second, or a [forwarded store](remote.md) when it changes. On a narrow terminal it shows one pane at a time.
 
 `cases tui ID` shows only that case, and exits once it is no longer open: 0 when you answered or parked it, 3 when it was withdrawn, 2 when you quit without answering. An agent can use it to put one case in front of you in a terminal pane of its own.
 
