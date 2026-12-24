@@ -1118,6 +1118,7 @@ mod tests {
             "ΑΣ final sigma",
             &"word ".repeat(20),
             &format!("{} tail", "x".repeat(70)),
+            &format!("pin {}", "x".repeat(56)),
         ];
         let dir = tempfile::tempdir().unwrap();
         let module = dir.path().join("ids.mjs");

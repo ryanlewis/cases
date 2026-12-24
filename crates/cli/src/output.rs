@@ -634,6 +634,9 @@ mod tests {
         assert_eq!(slug("Work Store!.db"), "work-store-db");
         assert_eq!(slug("..."), "case");
         assert_eq!(slug(&"word ".repeat(20)).len(), 59);
+        // 60 characters are not too many.
+        let full = format!("pin-{}", "x".repeat(56));
+        assert_eq!(slug(&full), full);
     }
 
     #[test]
