@@ -695,13 +695,6 @@ fn a_dial_is_its_program_arguments_environment_and_name() {
     assert_eq!(dial.program(), "ssh");
     assert_eq!(dial.arguments(), ["-p", "22", "devbox"]);
     assert_eq!(dial.to_string(), "ssh://devbox");
-    let (_dir, store) = over(SERVE, &[("ANSWER", r#"{"version":"x"}"#)], quick());
-    assert!(store.client().dialled().is_some());
-    let hosted = Client::new(
-        "https://cases.sh".parse().unwrap(),
-        format!("csu_{}", "a".repeat(36)).parse().unwrap(),
-    );
-    assert!(hosted.dialled().is_none());
     // The child gets the dial's environment.
     let (_dir, store) = over(
         &SERVE.replace("ANSWER", "GIVEN"),

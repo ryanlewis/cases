@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { render } from "preact-render-to-string";
 import { html } from "../static/html.ts";
-import { ask, groups, ordered } from "../static/ask.ts";
+import { ask, groups } from "../static/ask.ts";
 import { followUp } from "../static/followup.ts";
 import { List, listed } from "../static/lists.ts";
 import { decision, steps } from "./case.js";
@@ -76,7 +76,6 @@ test("the inbox groups under Blocking, Today, Whenever and Parked, leaving out e
       ["Parked", ["a", "e"]],
     ],
   );
-  assert.deepEqual(ordered(inbox).map((c) => c.id), ["b", "d", "c", "f", "a", "e"]);
 });
 
 test("the inbox draws its groups' headings and cards in that order, for j and k", () => {
@@ -91,7 +90,7 @@ test("the inbox draws its groups' headings and cards in that order, for j and k"
 
 test("the page opens the first case, and the next after a send, in the grouped order", () => {
   // The page opens listed(...)[0], and after a send the case after the one sent.
-  assert.deepEqual(listed(inbox, [], "inbox", Date.now()).map((c) => c.id), ordered(inbox).map((c) => c.id));
+  assert.deepEqual(listed(inbox, [], "inbox", Date.now()).map((c) => c.id), groups(inbox).flatMap((g) => g.cases.map((c) => c.id)));
 });
 
 test("a follow-up whose answer has no data says you answered, and its card draws", () => {
