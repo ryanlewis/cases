@@ -1434,6 +1434,56 @@ fn a_forced_stop_removes_the_record() {
     drop(stalled);
 }
 
+/// Puts a FIFO in the place of serve's record: the read that begins the
+/// record's removal waits until the FIFO is opened for writing.
+fn fifo(record: &std::path::Path) {
+    fs::remove_file(record).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(record).status();
+    assert!(made.unwrap().success());
+}
+
+/// A stop forced by a second signal waits for a slow removal of serve's
+/// record, as on a busy machine (SV-02).
+#[test]
+fn a_forced_stop_waits_for_a_slow_removal_of_the_record() {
+    let env = Env::new();
+    let serve = env.serve(&[]);
+    let file = env.instance_file();
+    fifo(&file);
+    let stalled = held(&serve.addr, &serve.csrf());
+    serve.raise(Signal::INT);
+    stop_begun(&serve.addr);
+    serve.raise(Signal::INT);
+    // On a thread, as it waits for ever for a serve that has gone.
+    let record = file.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        drop(fs::OpenOptions::new().write(true).open(record));
+    });
+    let out = serve.exit_within(Duration::from_secs(4));
+    assert_eq!(out.code, 130, "{out:?}");
+    assert!(!file.exists(), "the record outlived serve");
+    drop(stalled);
+}
+
+/// A removal of serve's record that never ends does not keep a second
+/// signal from ending serve.
+#[test]
+fn a_forced_stop_ends_though_the_removal_of_the_record_does_not() {
+    let env = Env::new();
+    let serve = env.serve(&[]);
+    let file = env.instance_file();
+    fifo(&file);
+    let stalled = held(&serve.addr, &serve.csrf());
+    serve.raise(Signal::INT);
+    stop_begun(&serve.addr);
+    serve.raise(Signal::INT);
+    let out = serve.exit_within(Duration::from_secs(10));
+    assert_eq!(out.code, 130, "{out:?}");
+    assert!(file.exists(), "the removal ended");
+    drop(stalled);
+}
+
 /// On a terminal, the status screen's last frame comes after the stop, so
 /// that it shows what the stop logged: the connections it closed, which
 /// the screen alone shows when stderr is the terminal too.
