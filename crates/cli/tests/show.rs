@@ -229,6 +229,8 @@ fn show_on_a_store_that_is_not_there() {
     let env = Env::new();
     let out = env.cases(&["show", "kLW"]);
     assert_eq!(out.stderr, "Error: no case id contains \"kLW\"\n");
+    let out = env.cases(&["show", "UkLWZ"]);
+    assert_eq!(out.stderr, "Error: no case UkLWZ\n");
     assert!(!env.store.exists());
 }
 

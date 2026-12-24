@@ -295,6 +295,29 @@ fn list_on_a_store_that_is_not_there_is_empty() {
     assert!(!env.store.exists(), "list made the store");
 }
 
+/// A store that is there but cannot be read is an error, not a store with
+/// no cases, for each command that reads every case or one of them.
+#[test]
+fn a_store_that_cannot_be_read_is_not_taken_for_an_empty_one() {
+    let env = Env::new();
+    std::fs::write(&env.store, "not a database, but a file of text").unwrap();
+    for args in [
+        &["list"][..],
+        &["list", "--count"],
+        &["prune"],
+        &["show", "UkLWZ"],
+        &["show", "kLW"],
+    ] {
+        let out = env.cases(args);
+        assert_eq!(out.code, 1, "{args:?}: {out:?}");
+        assert_eq!(out.stdout, "", "{args:?}");
+        assert!(
+            out.stderr.contains("file is not a database"),
+            "{args:?}: {out:?}"
+        );
+    }
+}
+
 #[test]
 fn list_older_than_reads_the_last_event() {
     let env = Env::new();

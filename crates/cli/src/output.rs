@@ -642,6 +642,13 @@ mod tests {
         assert_eq!(titled(key, "Pin bun or float?"), "UkLWZ-pin-bun-or-float");
         assert_eq!(titled(key, "Ünïcode ✓"), "UkLWZ-n-code");
         assert_eq!(titled(key, "!!!"), "UkLWZ-case");
+        // A slug of 60 characters is kept whole, and one of 61 loses a word.
+        let word = "x".repeat(56);
+        assert_eq!(
+            titled(key, &format!("Pin {word}")),
+            format!("UkLWZ-pin-{word}")
+        );
+        assert_eq!(titled(key, &format!("Pin {word}x")), "UkLWZ-pin");
         assert_eq!(titled(key, "Pin bun or float?").parse::<Key>(), Ok(key));
     }
 

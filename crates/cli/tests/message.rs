@@ -190,6 +190,12 @@ fn a_message_says_when_no_session_is_listening_for_it() {
         "message", "--as", "Ryan", "--title", "T", "--to", "bun-pins",
     ]);
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
+    // Those two listen for themselves, not for another worker.
+    let out = env.cases(&["message", "--as", "Ryan", "--title", "T", "--to", "docs"]);
+    assert_eq!(
+        out.stderr,
+        "warning: no session is listening for docs now: the message waits until one is\n"
+    );
 }
 
 #[test]
