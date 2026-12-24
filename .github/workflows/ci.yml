@@ -9,7 +9,22 @@ permissions:
   contents: read
 
 jobs:
+  # The ruleset of main requires this check by name. It stands for the jobs it
+  # needs, and passes only when each of them succeeded. GitHub takes a skipped
+  # required check as passed, so this always runs, also after a failure or a
+  # cancel.
   check:
+    if: always()
+    needs: [test, configs]
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Every job this one needs succeeded
+        run: jq -e 'map_values(.result) | ., all(. == "success")' <<<"$NEEDS"
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+
+  test:
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
     steps:
@@ -42,21 +57,6 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked
-
-      # The hosted client is parked behind the cli's `remote` feature, off
-      # in a release. It still builds and passes its tests.
-      - name: Lint and test with the remote feature
-        run: |
-          cargo clippy --workspace --all-targets --locked --features cases/remote -- -D warnings
-          cargo test --workspace --locked --features cases/remote
-
-      # --workspace unifies features, so store-remote's `hosted` is on in the
-      # steps above. This builds and tests the cli as a release does, with
-      # its default features (no `remote`).
-      - name: Lint and test the release configuration
-        run: |
-          cargo clippy -p cases --all-targets --locked -- -D warnings
-          cargo test -p cases --locked
 
       # A release speaks the store protocol to a forwarded store over ssh,
       # with no TLS: the cli without the remote feature must not depend on
@@ -108,6 +108,52 @@ jobs:
         run: |
           rustup target add thumbv7em-none-eabihf
           cargo build -p cases-core -p cases-id --lib --locked --target thumbv7em-none-eabihf
+
+  # The configurations `test` does not cover, each in a job of its own beside
+  # it: the tests wait on real time, so running them one after another only
+  # adds up.
+  configs:
+    name: ${{ matrix.config }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The hosted client is parked behind the cli's `remote` feature, off
+          # in a release. It still builds and passes its tests.
+          - config: remote
+            args: --workspace --features cases/remote
+          # --workspace unifies features, so store-remote's `hosted` is on in
+          # `test` and `remote`. This builds and tests the cli as a release
+          # does, with its default features (no `remote`).
+          - config: release
+            args: -p cases
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      # The key tells the two configurations apart: the job's id does not.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: true
+          key: ${{ matrix.config }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # The page's tests run its modules in node.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: crates/cli/src/commands/serve/web/.node-version
+
+      - name: Lint
+        run: cargo clippy ${{ matrix.args }} --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test ${{ matrix.args }} --locked
 
   # The workspace still builds on the oldest Rust it claims: the workspace's
   # `rust-version`, the one place the MSRV is written. It is only a check, so
@@ -238,13 +284,9 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
 
-      # cargo-semver-checks builds both sides' rustdoc under target/. This job
-      # runs only on pull requests, so it saves at the pull request's scope:
-      # the cache serves that pull request's later pushes.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-targets: true
-
+      # No cache: this job runs only on pull requests, so each one would save
+      # its own, which saves its later pushes some 8 seconds and pushes main's
+      # caches out.
       - name: Install cargo-semver-checks
         uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
