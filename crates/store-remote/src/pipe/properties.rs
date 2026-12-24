@@ -3,7 +3,7 @@
 
 use cases_vectors::fuzz::{Rng, mutate, run};
 
-use super::answer_in;
+use super::{ANSWER_HEAD_LIMIT, answer_in};
 
 /// What `got` reads as, with the error as text, to compare.
 fn read(got: &[u8], limit: u64) -> Result<Option<(u16, Vec<u8>)>, String> {
@@ -51,6 +51,14 @@ fn an_answer_reads_as_it_was_sent_whatever_follows() {
 fn part_of_an_answer_reads_as_nothing_yet_or_as_the_whole_does() {
     run("part of an answer reads as the whole", 2_000, |rng| {
         let mut sent = answer(rng).0;
+        // Once in a while, with a head about as long as one may be.
+        let long = rng.one_in(200);
+        if long {
+            let head = sent.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+            let pad = ANSWER_HEAD_LIMIT - head - "\r\nx: ".len() - 12 + rng.below(17);
+            let header = format!("\r\nx: {}", "a".repeat(pad));
+            sent.splice(head..head, header.bytes());
+        }
         if !rng.one_in(8) {
             mutate(rng, &mut sent);
         }
@@ -63,14 +71,17 @@ fn part_of_an_answer_reads_as_nothing_yet_or_as_the_whole_does() {
             _ => sent.len(),
         };
         let mut cuts = vec![end.saturating_sub(1), end, head.unwrap_or_default() + 3];
-        cuts.extend((0..12).map(|_| rng.below(sent.len())));
+        // A long one is slow to read, so it is cut in fewer places.
+        cuts.extend((0..if long { 1 } else { 12 }).map(|_| rng.below(sent.len())));
+        cuts.extend([ANSWER_HEAD_LIMIT, ANSWER_HEAD_LIMIT + 1]);
         for cut in cuts.into_iter().filter(|cut| *cut <= sent.len()) {
             let part = read(&sent[..cut], limit);
             assert!(
                 part == whole && (cut >= end || !matches!(whole, Ok(Some(_))))
                     || part == Ok(None) && (cut < end || whole == Ok(None)),
-                "{} cut at {cut}: {part:?}, not {whole:?}",
-                sent.escape_ascii()
+                "{} cut at {cut} of {}: {part:?}, not {whole:?}",
+                sent[..sent.len().min(400)].escape_ascii(),
+                sent.len()
             );
         }
         matches!(whole, Ok(Some(_)))
