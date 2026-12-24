@@ -510,6 +510,8 @@ fn decode(text: &str) -> String {
         if bytes[i] == b'%'
             && let Some(byte) = text
                 .get(i + 1..i + 3)
+                // from_str_radix would take a `+` for the first.
+                .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
         {
             out.push(byte);
@@ -1494,6 +1496,7 @@ mod tests {
         assert_eq!(decode("a%20b%2fc"), "a b/c");
         assert_eq!(decode("100%"), "100%");
         assert_eq!(decode("%zz%4"), "%zz%4");
+        assert_eq!(decode("%+f%-0"), "%+f%-0");
         assert_eq!(decode("%C3%A9"), "é");
     }
 

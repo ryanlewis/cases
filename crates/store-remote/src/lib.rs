@@ -71,7 +71,7 @@ pub use client::{Account, StoreInfo, TokenInfo, Whoami};
 pub use error::{Error, SigninError};
 pub use hold::{Hold, LEASE_MIN};
 pub use pipe::Dial;
-pub use shape::{Invalid, Server, Token, store_id};
+pub use shape::{Invalid, Server, Token, port, store_id};
 #[cfg(feature = "hosted")]
 pub use signin::{
     DeviceCode, POLL_FLOOR, Pkce, SLOW_DOWN, Signin, StoreRef, TokenAnswer, redirect_uri,
