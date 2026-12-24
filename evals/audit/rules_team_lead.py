@@ -5,7 +5,6 @@ changes often; these checks encode its rules as of 2026-09-29. Each check
 counts instances (one per SendMessage, per `herdr agent start`, per merge...)
 as passes and failures, or returns None when the session has none.
 """
-import json
 import re
 import sys
 import os
