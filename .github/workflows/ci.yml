@@ -113,7 +113,6 @@ jobs:
   # it: the tests wait on real time, so running them one after another only
   # adds up.
   configs:
-    if: false
     name: ${{ matrix.config }}
     strategy:
       fail-fast: false
@@ -149,6 +148,10 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: crates/cli/src/commands/serve/web/.node-version
+
+      - name: Fail on purpose
+        if: matrix.config == 'release'
+        run: exit 1
 
       - name: Lint
         run: cargo clippy ${{ matrix.args }} --all-targets --locked -- -D warnings
