@@ -2,6 +2,10 @@
 //! small shell scripts: each answers what a far side would, or fails as one
 //! can. The store routes themselves are tested against `cases dial-stdio`
 //! in the cli's tests, which run every vector through it.
+//!
+//! A child that is to be killed runs for seconds, not for ever, a client
+//! has a deadline, and a lease is renewed only so many times, so that a
+//! client that does not stop fails its test rather than hangs it.
 #![cfg(unix)]
 
 use std::fs;
@@ -14,7 +18,7 @@ use tempfile::TempDir;
 
 use crate::client::Limits;
 use crate::pipe::why_closed;
-use crate::tests::quick;
+use crate::tests::{LONG, quick};
 use crate::{Client, DIAL_STORE, Dial, Error, RemoteStore};
 
 /// A shell script that logs `start` to `$LOG` and then answers each
@@ -29,6 +33,12 @@ while IFS= read -r line || [ -n "$line" ]; do
 done
 "#;
 
+/// The start of a script that would read its stdin for ever if it were not
+/// killed: after 5 s it logs `outlived`, which fails its test, and ends.
+/// The pid it ends is still the script's own: what waits here is in its
+/// process group, and no id is used again while its group lasts.
+const ENDS: &str = "(sleep 5; echo outlived >> \"$LOG\"; kill $$) <&- >/dev/null 2>&1 &\n";
+
 /// A directory for a test's log, and the store over `script` run by `sh`,
 /// with `LOG` set to the log and `vars` set too.
 fn over(script: &str, vars: &[(&str, &str)], limits: Limits) -> (TempDir, RemoteStore) {
@@ -40,6 +50,7 @@ fn over(script: &str, vars: &[(&str, &str)], limits: Limits) -> (TempDir, Remote
         dial = dial.env(*key, *value);
     }
     let store = Client::dial_with_limits(dial, limits)
+        .with_deadline(Some(Instant::now() + LONG))
         .store(DIAL_STORE)
         .unwrap();
     (dir, store)
@@ -96,7 +107,8 @@ fn requests_go_over_one_child_while_it_lasts() {
 /// The store over `script`, which answers `{"version":"7"}`, read once,
 /// then `after` with the test's directory, and then written to once: a
 /// write is not sent again, so it fails if the connection the read left is
-/// used when it should not be. Gives how many children were started.
+/// used when it should not be. No child outlives it (see [`ENDS`]). Gives
+/// how many children were started.
 fn read_then_write(script: &str, after: impl FnOnce(&Path)) -> usize {
     let (dir, store) = over(script, &[("ANSWER", r#"{"version":"7"}"#)], quick());
     store.version().unwrap();
@@ -105,6 +117,8 @@ fn read_then_write(script: &str, after: impl FnOnce(&Path)) -> usize {
     store
         .archive(&cases_core::Key::new(1).unwrap(), Some(1))
         .unwrap();
+    let lines = log(dir.path());
+    assert!(!lines.contains(&"outlived".to_owned()), "{lines:?}");
     starts(dir.path())
 }
 
@@ -167,8 +181,8 @@ fn a_child_that_sends_more_than_its_answer_is_not_used_again() {
         r#"printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n%sx' "${#ANSWER}" "$ANSWER";;"#,
         r#"printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n%s' "${#ANSWER}" "$ANSWER"; sleep 0.05; printf x;;"#,
     ] {
-        let script = SERVE.replace(ANSWERS, more);
-        assert_ne!(script, SERVE);
+        assert!(SERVE.contains(ANSWERS));
+        let script = format!("{ENDS}{}", SERVE.replace(ANSWERS, more));
         // Give the bytes time to reach the pipe's reader: a child that
         // lasts gives no other sign that they have.
         let sent = |_: &Path| thread::sleep(Duration::from_millis(200));
@@ -347,6 +361,7 @@ fn a_dial_not_named_ssh_is_not_said_to_be_ssh() {
         .args(["-c", script.as_str()])
         .env("LOG", "/dev/null");
     let store = Client::dial_with_limits(dial, quick())
+        .with_deadline(Some(Instant::now() + LONG))
         .store(DIAL_STORE)
         .unwrap();
     assert_eq!(
@@ -403,7 +418,7 @@ fn a_far_side_whose_cases_cannot_be_run_is_tried_again_as_a_lost_connection() {
 fn a_child_whose_stdout_is_not_http_is_tried_again_as_a_lost_connection() {
     for script in [
         "echo start >> \"$LOG\"; echo 'Welcome to devbox'; exit 0",
-        "echo start >> \"$LOG\"; printf 'Welcome to devbox\\r\\n\\r\\n'; exec cat > /dev/null",
+        "echo start >> \"$LOG\"; printf 'Welcome to devbox\\r\\n\\r\\n'; exec sleep 5 > /dev/null",
     ] {
         let (dir, store) = over(script, &[], quick());
         let error = store.version().unwrap_err();
@@ -430,7 +445,7 @@ fn a_read_that_was_lost_once_is_answered_by_a_new_child() {
 fn a_child_that_does_not_answer_times_out() {
     let mut limits = quick();
     limits.request = Duration::from_millis(300);
-    let (dir, store) = over("echo start >> \"$LOG\"; cat >/dev/null", &[], limits);
+    let (dir, store) = over("echo start >> \"$LOG\"; sleep 5", &[], limits);
     let start = Instant::now();
     let error = store.version().unwrap_err();
     assert!(matches!(error, Error::Transport { .. }), "{error:?}");
@@ -624,7 +639,7 @@ fn a_dropped_connection_kills_a_child_that_does_not_exit() {
                 "\"$cr\"|\"\") printf",
                 "\"$cr\"|\"\") echo $$ > \"$LOG.pid\"; printf",
             )
-            .replace("\"$ANSWER\";;", "\"$ANSWER\"; exec sleep 30;;");
+            .replace("\"$ANSWER\";;", "\"$ANSWER\"; exec sleep 5;;");
         let (dir, store) = over(&stubborn, &[("ANSWER", r#"{"version":"7"}"#)], quick());
         store.version().unwrap();
         pid_file = dir.path().join("log.pid");
@@ -798,7 +813,9 @@ fn logged(dir: &Path, line: &str) -> bool {
 
 #[test]
 fn a_hold_is_a_child_of_its_own_kept_until_it_is_dropped() {
-    let (dir, store) = over(&holding("200 OK"), &[("ANSWER", "{}")], quick());
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let script = format!("echo $$ > \"$LOG.pid\"\n{SERVE}");
+    let (dir, store) = over(&script, &[("ANSWER", "{}")], quick());
     let hold = store.hold(&[("worker", "lead"), ("id", "UkLWZ")]).unwrap();
     let lines = log(dir.path());
     assert_eq!(
@@ -809,14 +826,21 @@ fn a_hold_is_a_child_of_its_own_kept_until_it_is_dropped() {
         lines.contains(&"Content-Type: application/json".to_owned()),
         "{lines:?}"
     );
-    // Its answer read, the child is kept: it has not ended.
-    thread::sleep(Duration::from_millis(200));
-    assert!(!log(dir.path()).contains(&"end".to_owned()));
     // It was given no lease: it is held while the connection lasts.
     assert_eq!(hold.left(), Ok(None));
     assert_eq!(hold.check(), Ok(()));
+    // Its answer read, the child is kept: it runs until the drop, which
+    // returns once it has ended and been reaped.
+    let pid = Pid::from_raw(log_pid(dir.path())).expect("a pid");
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+    let ended = || waitid(WaitId::Pid(pid), options);
+    assert!(matches!(ended(), Ok(None)), "{:?}", ended());
     drop(hold);
-    assert!(logged(dir.path(), "end"), "{:?}", log(dir.path()));
+    assert!(
+        matches!(ended(), Err(rustix::io::Errno::CHILD)),
+        "{:?}",
+        ended()
+    );
     assert_eq!(starts(dir.path()), 1);
 }
 
@@ -846,10 +870,11 @@ fn a_hold_with_no_lease_that_has_lapsed_stays_lapsed() {
 
 /// A far side that answers its first request with a lease of `$LEASE` ms,
 /// 300 when it is not set, after `$DELAY` seconds when that is set, and
-/// then, as `$THEN` says: `serve` answers each request so, `silent` reads
-/// and never answers, `refuse` answers each with 409 `lapsed`, `exit`
-/// ends the connection, and `eof` never answers but logs `eof` once its
-/// stdin ends.
+/// then, as `$THEN` says: `serve` answers each request so, `silent` never
+/// answers, `refuse` answers each with 409 `lapsed`, `exit` ends the
+/// connection, and `eof` never answers but logs `eof` once its stdin ends.
+/// After 100 requests, far more than a test needs, it answers as `refuse`
+/// does.
 const LEASING: &str = r#"echo start >> "$LOG"
 cr=$(printf '\r')
 lease="{\"lease_ms\":${LEASE:-300}}"
@@ -860,9 +885,10 @@ while IFS= read -r line || [ -n "$line" ]; do
     case "$line" in
         "$cr"|"")
             n=$((n + 1))
+            if [ "$n" -gt 100 ]; then THEN=refuse; fi
             if [ "$n" -gt 1 ]; then
                 case "$THEN" in
-                    silent) exec cat > /dev/null;;
+                    silent) exec sleep 5 > /dev/null;;
                     refuse) printf 'HTTP/1.1 409 Conflict\r\nContent-Length: %s\r\n\r\n%s' "${#lapsed}" "$lapsed"; continue;;
                     exit) exit 0;;
                     eof) cat > /dev/null; echo eof >> "$LOG"; exit 0;;
@@ -1142,7 +1168,7 @@ fn a_hold_with_no_answer_says_why() {
     assert!(matches!(error, Error::Dial { .. }), "{error:?}");
     let mut limits = quick();
     limits.request = Duration::from_millis(300);
-    let (_dir, store) = over("cat >/dev/null", &[], limits);
+    let (_dir, store) = over("sleep 5", &[], limits);
     let start = Instant::now();
     let error = store.hold(&[("worker", "lead")]).unwrap_err();
     assert!(matches!(error, Error::Transport { .. }), "{error:?}");
@@ -1163,7 +1189,10 @@ fn a_write_whose_answer_timed_out_is_not_stored_later() {
     let mut limits = quick();
     limits.request = Duration::from_millis(50);
     let (dir, store) = over(
-        "read -r line && echo \"$line\" >> \"$LOG\" && cat >/dev/null && echo stored >> \"$LOG\"",
+        &format!(
+            "{ENDS}read -r line && echo \"$line\" >> \"$LOG\" && cat >/dev/null \
+             && echo stored >> \"$LOG\""
+        ),
         &[],
         limits,
     );
@@ -1183,7 +1212,10 @@ fn a_write_whose_answer_timed_out_is_not_stored_later() {
         log(dir.path())
     );
     thread::sleep(Duration::from_secs(1));
-    assert!(!log(dir.path()).contains(&"stored".to_owned()));
+    let lines = log(dir.path());
+    for late in ["stored", "outlived"] {
+        assert!(!lines.contains(&late.to_owned()), "{lines:?}");
+    }
 }
 
 /// A hold's release whose answer does not come in time is not given up

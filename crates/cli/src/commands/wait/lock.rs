@@ -322,7 +322,7 @@ mod tests {
             fs::read_to_string(locks.join(name("label", "deploy"))).unwrap(),
             ""
         );
-        let held = take(&store, &[("label", "deploy".into())]).unwrap();
+        let held = take_freed(&store, &[("label", "deploy".into())]).unwrap();
         // The id's lock comes first, as the scopes are taken in order, and
         // is taken before the refusal.
         assert!(matches!(

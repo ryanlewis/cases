@@ -411,6 +411,9 @@ mod tests {
     /// A server that answers a lock with a lease of `lease_ms` and the id
     /// `h1`, and each renewal by `renew` (the status and body), recording
     /// each request's method, path and bearer: its address and the record.
+    /// It refuses a renewal after 100 requests, far more than a test needs,
+    /// so that a hold that renews without a wait lapses, and fails its test
+    /// rather than hangs it.
     fn far(lease_ms: u64, renew: (u16, &'static str)) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
@@ -446,12 +449,15 @@ mod tests {
                         reader.read_exact(&mut body).unwrap();
                         let line: Vec<&str> = first.split(' ').collect();
                         let path = line[1].to_owned();
-                        record
-                            .lock()
-                            .unwrap()
-                            .push(format!("{} {path} {bearer}", line[0]));
+                        let requests = {
+                            let mut record = record.lock().unwrap();
+                            record.push(format!("{} {path} {bearer}", line[0]));
+                            record.len()
+                        };
                         let (status, answer) = if path.ends_with("/lock") {
                             (200, format!(r#"{{"lease_ms": {lease_ms}, "hold": "h1"}}"#))
+                        } else if path.ends_with("/renew") && requests > 100 {
+                            (409, "{}".to_owned())
                         } else if path.ends_with("/renew") {
                             (renew.0, renew.1.replace('@', &lease_ms.to_string()))
                         } else {
