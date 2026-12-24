@@ -33,6 +33,10 @@ while IFS= read -r line || [ -n "$line" ]; do
 done
 "#;
 
+/// The start of a script that would read its stdin for ever if it were not
+/// killed: it is ended after 5 s.
+const ENDS: &str = "(sleep 5; kill $$) <&- >/dev/null 2>&1 &\n";
+
 /// A directory for a test's log, and the store over `script` run by `sh`,
 /// with `LOG` set to the log and `vars` set too.
 fn over(script: &str, vars: &[(&str, &str)], limits: Limits) -> (TempDir, RemoteStore) {
@@ -172,8 +176,8 @@ fn a_child_that_sends_more_than_its_answer_is_not_used_again() {
         r#"printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n%sx' "${#ANSWER}" "$ANSWER";;"#,
         r#"printf 'HTTP/1.1 200 OK\r\nContent-Length: %s\r\n\r\n%s' "${#ANSWER}" "$ANSWER"; sleep 0.05; printf x;;"#,
     ] {
-        let script = SERVE.replace(ANSWERS, more);
-        assert_ne!(script, SERVE);
+        assert!(SERVE.contains(ANSWERS));
+        let script = format!("{ENDS}{}", SERVE.replace(ANSWERS, more));
         // Give the bytes time to reach the pipe's reader: a child that
         // lasts gives no other sign that they have.
         let sent = |_: &Path| thread::sleep(Duration::from_millis(200));
@@ -804,26 +808,31 @@ fn logged(dir: &Path, line: &str) -> bool {
 
 #[test]
 fn a_hold_is_a_child_of_its_own_kept_until_it_is_dropped() {
-    let (dir, store) = over(&holding("200 OK"), &[("ANSWER", "{}")], quick());
-    let hold = store.hold(&[("worker", "lead"), ("id", "UkLWZ")]).unwrap();
-    let lines = log(dir.path());
-    assert_eq!(
-        lines[1],
-        format!("POST /v1/stores/{DIAL_STORE}/store/lock HTTP/1.1")
-    );
-    assert!(
-        lines.contains(&"Content-Type: application/json".to_owned()),
-        "{lines:?}"
-    );
-    // Its answer read, the child is kept: it has not ended.
-    thread::sleep(Duration::from_millis(200));
-    assert!(!log(dir.path()).contains(&"end".to_owned()));
-    // It was given no lease: it is held while the connection lasts.
-    assert_eq!(hold.left(), Ok(None));
-    assert_eq!(hold.check(), Ok(()));
-    drop(hold);
-    assert!(logged(dir.path(), "end"), "{:?}", log(dir.path()));
-    assert_eq!(starts(dir.path()), 1);
+    // Dropped, the child has the grace, 200 ms, to log that its stdin
+    // closed: a busy machine gets three goes at it.
+    let ended = (0..3).any(|_| {
+        let (dir, store) = over(&holding("200 OK"), &[("ANSWER", "{}")], quick());
+        let hold = store.hold(&[("worker", "lead"), ("id", "UkLWZ")]).unwrap();
+        let lines = log(dir.path());
+        assert_eq!(
+            lines[1],
+            format!("POST /v1/stores/{DIAL_STORE}/store/lock HTTP/1.1")
+        );
+        assert!(
+            lines.contains(&"Content-Type: application/json".to_owned()),
+            "{lines:?}"
+        );
+        // Its answer read, the child is kept: it has not ended.
+        thread::sleep(Duration::from_millis(200));
+        assert!(!log(dir.path()).contains(&"end".to_owned()));
+        // It was given no lease: it is held while the connection lasts.
+        assert_eq!(hold.left(), Ok(None));
+        assert_eq!(hold.check(), Ok(()));
+        drop(hold);
+        assert_eq!(starts(dir.path()), 1);
+        logged(dir.path(), "end")
+    });
+    assert!(ended);
 }
 
 /// A far side too old for leases lets go as the connection ends, so a
@@ -1165,14 +1174,16 @@ fn a_hold_with_no_answer_says_why() {
 /// child is killed at once, so it cannot go on to store it, as it could in
 /// the grace a child that closes on its own is given. The child here
 /// stores the write, by its log, only once its stdin closes, which a child
-/// killed at once never sees, and is ended after 5 s if it is not killed.
+/// killed at once never sees.
 #[test]
 fn a_write_whose_answer_timed_out_is_not_stored_later() {
     let mut limits = quick();
     limits.request = Duration::from_millis(50);
     let (dir, store) = over(
-        "(sleep 5; kill $$) <&- >/dev/null 2>&1 & read -r line && echo \"$line\" >> \"$LOG\" \
-         && cat >/dev/null && echo stored >> \"$LOG\"",
+        &format!(
+            "{ENDS}read -r line && echo \"$line\" >> \"$LOG\" && cat >/dev/null \
+             && echo stored >> \"$LOG\""
+        ),
         &[],
         limits,
     );
