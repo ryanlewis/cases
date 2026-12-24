@@ -11,6 +11,11 @@
 //! repository, such as a hosted one, can take the crate the same way.
 //!
 //! The format is in `spec/vectors/README.md`, under "Store vectors".
+//!
+//! [`fuzz`] is apart from the vectors: the generator the crates' property
+//! tests share.
+
+pub mod fuzz;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;

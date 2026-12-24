@@ -685,6 +685,8 @@ impl Store for Forwarded {
 
 #[cfg(test)]
 mod tests {
+    use cases_vectors::fuzz::{mutate, run};
+
     use super::*;
 
     fn forward(text: &str) -> Forward {
@@ -853,6 +855,74 @@ mod tests {
         );
         assert!("ssh://[fe80::1".parse::<Forward>().is_err());
         assert!("ssh://fe80::1".parse::<Forward>().is_err());
+    }
+
+    #[test]
+    fn a_forward_shows_as_text_that_reads_as_it() {
+        run("a forward round-trips", 5_000, |rng| {
+            let text = match rng.below(4) {
+                0 => format!(
+                    "{}{}",
+                    rng.pick(&["exec:", "Exec: "]),
+                    rng.text(&["sh", " ", "é", "://"], 5)
+                ),
+                1 => format!(
+                    "http://{}",
+                    rng.pick(&["Devbox:7338/", "[::1]", "127.0.0.1:80"])
+                ),
+                _ => format!(
+                    "{}://{}{}{}",
+                    rng.pick(&["ssh", "SSH"]),
+                    rng.pick(&["", "", "ryan@", "a.b-c_d@", "-l@"]),
+                    rng.pick(&["devbox", "Dev_box.ts.net", "[::1]", "[fe80::1]", "-lx"]),
+                    rng.pick(&["", ":22", ":022", ":65535", "/", ":1/"]),
+                ),
+            };
+            let mut text = text.into_bytes();
+            if !rng.one_in(3) {
+                mutate(rng, &mut text);
+            }
+            let text = String::from_utf8_lossy(&text);
+            let Ok(forward) = text.parse::<Forward>() else {
+                return false;
+            };
+            let shown = forward.to_string();
+            assert_eq!(
+                shown.parse::<Forward>().ok().as_ref(),
+                Some(&forward),
+                "{text:?}"
+            );
+            assert_eq!(
+                Forward::is_forward(&shown),
+                Forward::is_forward(&text),
+                "{text:?}"
+            );
+            // ssh never reads the host as an option.
+            if let Forward::Ssh { .. } = forward {
+                let args = args(&forward);
+                let host = args.iter().position(|a| a == "--").unwrap() + 1;
+                assert!(!args[host].starts_with('-'), "{text:?}");
+            }
+            true
+        });
+    }
+
+    #[test]
+    fn ssh_and_http_take_the_same_ports() {
+        let pieces = [
+            "0", "1", "9", "22", "6553", "+", "-", " ", ":", "x", "\u{0662}",
+        ];
+        run("ssh and http take the same ports", 5_000, |rng| {
+            let port = rng.text(&pieces, 4);
+            let ssh = format!("ssh://devbox:{port}").parse::<Forward>().is_ok();
+            let http = format!("http://devbox:{port}").parse::<Forward>().is_ok();
+            let number = port
+                .chars()
+                .try_fold(0_u64, |n, c| Some(n * 10 + u64::from(c.to_digit(10)?)));
+            let want = !port.is_empty() && number.is_some_and(|n| (1..=65535).contains(&n));
+            assert_eq!((ssh, http), (want, want), "{port:?}");
+            want
+        });
     }
 
     #[test]

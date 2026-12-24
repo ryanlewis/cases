@@ -1250,6 +1250,9 @@ pub(crate) fn test_clock(db: &cases_store_sqlite::Db) -> cases_store_sqlite::Db 
 }
 
 #[cfg(test)]
+mod properties;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
