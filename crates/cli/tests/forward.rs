@@ -102,6 +102,9 @@ CASES_STORE="@FAR@" exec "@BIN@" "$@"
 /// - `refuse N`: past the first N events, the next answered with a 500 of
 ///   the far side's and not passed on: a write refused, with its outcome
 ///   known;
+/// - `hold N`: past the first N events, the next passed on only once the
+///   file `@FAIL@.go` is there, if it is within a minute, with `@FAIL@.held`
+///   made as it is held: a pickup that another session can overtake;
 /// - `late S`: the relayed connection, whose pid is in `@RELAYPID@`,
 ///   killed, and the event passed on S seconds later, past the lease of
 ///   locks held over the relay.
@@ -204,6 +207,12 @@ while ($select->count) {
                 cut();
             }
             $losing = 1 if $mode eq "lose";
+            if ($mode eq "hold") {
+                open(my $held, ">", "$fail.held") or die "$fail.held: $!";
+                close $held;
+                my $until = time + 60;
+                select(undef, undef, undef, 0.05) until -e "$fail.go" || time > $until;
+            }
             if ($mode eq "late") {
                 open(my $file, "<", $relay) or die "$relay: $!";
                 my $cat = <$file> // "";
@@ -1927,6 +1936,15 @@ fn message_to_lead(f: &Forwarding, title: &str) -> String {
         .to_owned()
 }
 
+/// Waits until `done`, or fails, saying `why`, after 20 s.
+fn soon(why: &str, done: impl Fn() -> bool) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < until, "{why}");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Whether the message `id` is picked up on the far side, by `by`.
 fn picked_up_by(f: &Forwarding, id: &str, by: &str) -> bool {
     let shown = json(&f.far(&["show", id, "--json"]));
@@ -1965,11 +1983,7 @@ fn picking_up_tripped(f: &Forwarding, trip: &str) -> (std::process::Child, Kill,
 /// and waits until it has landed, as lead's.
 fn lands(f: &Forwarding, id: &str) {
     fs::write(f.env.path("fail.go"), "").unwrap();
-    let until = Instant::now() + Duration::from_secs(20);
-    while !picked_up_by(f, id, "lead") {
-        assert!(Instant::now() < until, "the pickup did not land");
-        thread::sleep(Duration::from_millis(100));
-    }
+    soon("the pickup did not land", || picked_up_by(f, id, "lead"));
 }
 
 /// A child's stderr, read on a thread of its own a line at a time, so that
@@ -2604,6 +2618,54 @@ fn a_pickup_of_unknown_outcome_found_another_s_is_no_longer_owed() {
     let stderr = lines.all();
     assert!(!stderr.contains("a signal ended the wait"), "{stderr}");
     assert!(picked_up_by(&f, &sent, "other"), "{stderr}");
+}
+
+/// A pickup of unknown outcome that the wait tries again, and that another
+/// session overtakes as it does, is not this wait's: a signal does not name
+/// it, and names the message the wait did take and has not printed.
+#[test]
+fn a_signal_names_what_the_wait_took_and_not_what_another_session_did() {
+    let f = Forwarding::new();
+    let lost = message_to_lead(&f, "Rebase");
+    let (mut wait, guard, lines) = picking_up_unknown(&f);
+    // More than a pipe holds, so that printing it blocks.
+    let body = "x".repeat(100_000);
+    let took = f
+        .far(&[
+            "message", "--as", "Ryan", "--title", "Big", "--body", &body, "--to", "lead",
+        ])
+        .trim()
+        .to_owned();
+    // The next read finds both sent, and the pickup of the first is held on
+    // its way until another session's is stored.
+    fs::write(f.env.path("trip"), "hold 0").unwrap();
+    fs::remove_file(f.env.path("fail")).unwrap();
+    soon("the pickup was not tried again", || {
+        f.env.path("fail.held").exists()
+    });
+    f.far(&["pickup", &lost, "--by", "other"]);
+    fs::write(f.env.path("fail.go"), "").unwrap();
+    soon("the wait did not take the second", || {
+        picked_up_by(&f, &took, "lead")
+    });
+    // Nothing reads stdout, so that its line is not printed.
+    signal("TERM", wait.id());
+    let status = wait.wait().unwrap();
+    guard.reaped();
+    let stderr = lines.all();
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(15),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(&format!(
+            "{took}: picked up, but not printed: a signal ended the wait\n"
+        )),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(&format!("{lost}:")), "{stderr}");
+    assert!(picked_up_by(&f, &lost, "other"), "{stderr}");
 }
 
 /// A pickup wait whose locks on the far side lapse between two messages it
