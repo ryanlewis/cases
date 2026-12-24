@@ -26,6 +26,19 @@ fn at(text: &str) -> Time {
     text.parse().unwrap()
 }
 
+/// A failure is run again by its seed, so the seed must give one input.
+#[test]
+fn a_seed_gives_the_same_input_each_time() {
+    let input = |seed| {
+        let mut rng = fuzz::Rng::new(seed);
+        let mut message = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}".to_vec();
+        fuzz::mutate(&mut rng, &mut message);
+        (message, rng.number())
+    };
+    assert_eq!(input(7), input(7));
+    assert_ne!(input(7), input(8));
+}
+
 fn start() -> Time {
     at(START)
 }

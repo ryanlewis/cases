@@ -580,6 +580,8 @@ fn changes_of(answer: CasesWire, since: Option<&Version>) -> Result<Changes<Key>
 
 #[cfg(test)]
 mod tests {
+    use cases_vectors::fuzz::run;
+
     use super::*;
 
     fn answer(text: &str) -> CasesWire {
@@ -675,6 +677,31 @@ mod tests {
         assert_eq!(encode("aZ09-._~"), "aZ09-._~");
         assert_eq!(encode("a b/c?d&e=f%"), "a%20b%2Fc%3Fd%26e%3Df%25");
         assert_eq!(encode("é"), "%C3%A9");
+    }
+
+    #[test]
+    fn encoded_text_decodes_to_itself() {
+        let pieces = [
+            "a", "Z", "9", "-", "+", " ", "%", "%2f", "&", "/", "\0", "é", "日",
+        ];
+        run("encoded text decodes to itself", 2_000, |rng| {
+            let text = rng.text(&pieces, 12);
+            let encoded = encode(&text);
+            let mut parts = encoded.split('%');
+            let mut bytes = parts.next().unwrap().as_bytes().to_vec();
+            for part in parts {
+                bytes.push(u8::from_str_radix(&part[..2], 16).unwrap());
+                bytes.extend(part[2..].bytes());
+            }
+            assert_eq!(bytes, text.as_bytes(), "{encoded}");
+            assert!(
+                encoded
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-._~%".contains(&b)),
+                "{encoded}"
+            );
+            true
+        });
     }
 
     fn wait(id: &str, worker: &str, heard: &str) -> WaitWire {

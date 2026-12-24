@@ -303,6 +303,8 @@ fn base62(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use cases_vectors::fuzz::{mutate, run};
+
     use super::*;
 
     fn server(text: &str) -> Result<String, Invalid> {
@@ -402,6 +404,41 @@ mod tests {
                 format!("{text:?} is not a server's address: the port is not one")
             );
         }
+    }
+
+    #[test]
+    fn an_address_shows_as_text_that_reads_as_it() {
+        run("a server's address round-trips", 5_000, |rng| {
+            let scheme = rng.pick(&["https", "http", "HTTPS", "Http"]);
+            let host = rng.pick(&[
+                "cases.sh",
+                "LOCALHOST",
+                "127.0.0.1",
+                "[::1]",
+                "[FD7a::1]",
+                "a-b",
+            ]);
+            let port = rng.pick(&["", ":1", ":080", ":443", ":65535", "/", ":80/"]);
+            let mut text = format!("{scheme}://{host}{port}").into_bytes();
+            if !rng.one_in(3) {
+                mutate(rng, &mut text);
+            }
+            let text = String::from_utf8_lossy(&text);
+            let forward = Server::forward(&text);
+            if let Ok(server) = &forward {
+                assert_eq!(
+                    Server::forward(&server.to_string()).as_ref(),
+                    Ok(server),
+                    "{text:?}"
+                );
+                assert_eq!(server.as_str(), server.as_str().to_lowercase(), "{text:?}");
+            }
+            // A server is a forward's address too, and the same one.
+            if let Ok(server) = text.parse::<Server>() {
+                assert_eq!(forward.as_ref(), Ok(&server), "{text:?}");
+            }
+            forward.is_ok()
+        });
     }
 
     #[test]
