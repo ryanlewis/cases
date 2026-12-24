@@ -449,17 +449,32 @@ fn a_time_reads_as_the_instant_it_shows() {
         let time = Time::from_unix(secs, nanos).unwrap();
         let shown = time.to_string();
         assert_eq!(shown.parse::<Time>().ok(), Some(time), "{shown}");
-        let mut text = shown.into_bytes();
-        mutate(rng, &mut text);
+        // Or a day near the end of a month, which may not have it.
+        let mut text = if rng.one_in(2) {
+            let year = rng.below(25) * 100 + rng.below(5);
+            let month = rng.pick(&[0, 1, 2, 2, 4, 12, 13]);
+            let (day, hour) = (28 + rng.below(5), rng.below(25));
+            format!(
+                "{year:04}-{month:02}-{day:02}T{hour:02}:59:{:02}Z",
+                rng.below(61)
+            )
+        } else {
+            shown
+        }
+        .into_bytes();
+        if rng.one_in(2) {
+            mutate(rng, &mut text);
+        }
         let text = String::from_utf8_lossy(&text);
         let Ok(time) = text.parse::<Time>() else {
             return false;
         };
-        assert_eq!(
-            time.to_string().parse::<Time>().ok(),
-            Some(time),
-            "{text:?}"
-        );
+        let shown = time.to_string();
+        assert_eq!(shown.parse::<Time>().ok(), Some(time), "{text:?}");
+        // In UTC, it shows the date and the clock it was given.
+        if text.ends_with(['Z', 'z']) {
+            assert_eq!(shown[..19], text[..19].to_uppercase(), "{text:?}");
+        }
         true
     });
 }
