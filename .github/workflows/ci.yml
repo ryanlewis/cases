@@ -55,8 +55,13 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # Most of the tests' time is spent waiting on real time, so more of them
+      # run at once than the runner has CPUs. Set on the step, not the job:
+      # rust-cache keys a cache by the variables named RUST*.
       - name: Test
         run: cargo test --workspace --locked
+        env:
+          RUST_TEST_THREADS: 16
 
       # A release speaks the store protocol to a forwarded store over ssh,
       # with no TLS: the cli without the remote feature must not depend on
@@ -154,6 +159,8 @@ jobs:
 
       - name: Test
         run: cargo test ${{ matrix.args }} --locked
+        env:
+          RUST_TEST_THREADS: 16
 
   # The workspace still builds on the oldest Rust it claims: the workspace's
   # `rust-version`, the one place the MSRV is written. It is only a check, so
