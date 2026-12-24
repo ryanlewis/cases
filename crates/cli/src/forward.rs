@@ -202,13 +202,9 @@ fn ssh(text: &str, rest: &str) -> Result<Forward, Error> {
         Some((host, port)) if !host.starts_with('[') || host.ends_with(']') => (host, Some(port)),
         _ => (host, None),
     };
-    let port = match port {
-        None => None,
-        Some(port) => match port.parse::<u16>() {
-            Ok(port) if port > 0 => Some(port),
-            _ => return Err(bad("the port is not one")),
-        },
-    };
+    let port = port
+        .map(|text| cases_store_remote::port(text).ok_or_else(|| bad("the port is not one")))
+        .transpose()?;
     if !host_name(host) {
         return Err(bad("the host is not one"));
     }
@@ -762,6 +758,10 @@ mod tests {
             "ssh://devbox:65536",
             "ssh://devbox:port",
             "ssh://devbox:",
+            "ssh://devbox:+22",
+            "ssh://[::1]:+22",
+            "http://devbox:+80",
+            "http://devbox:0",
             "ssh://@devbox",
             "ssh://-l@devbox",
             "ssh://a b@devbox",
@@ -803,6 +803,7 @@ mod tests {
             ("ssh://devbox:0", "the port is not one"),
             ("ssh://devbox:65536", "the port is not one"),
             ("ssh://devbox:", "the port is not one"),
+            ("ssh://devbox:+22", "the port is not one"),
             ("ssh://", "the host is not one"),
             ("ssh://.devbox", "the host is not one"),
             ("ssh://[zz]", "the host is not one"),

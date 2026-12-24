@@ -658,9 +658,11 @@ fn xml_unescape(text: &str) -> Result<String, String> {
             "apos" => '\'',
             _ => entity
                 .strip_prefix("#x")
-                .map(|hex| u32::from_str_radix(hex, 16))
-                .or_else(|| entity.strip_prefix('#').map(str::parse))
-                .and_then(Result::ok)
+                .map(|hex| (hex, 16))
+                .or_else(|| entity.strip_prefix('#').map(|decimal| (decimal, 10)))
+                // from_str_radix would take a `+` before the digits.
+                .filter(|(digits, radix)| digits.chars().all(|c| c.is_digit(*radix)))
+                .and_then(|(digits, radix)| u32::from_str_radix(digits, radix).ok())
                 .and_then(char::from_u32)
                 .ok_or_else(|| format!("unknown entity &{entity};"))?,
         };
@@ -1164,6 +1166,17 @@ WantedBy=default.target
             assert_eq!(manager.args().unwrap(), args, "{system:?}");
             fs::write(manager.path(), "[Service]\nRestart=always\n").unwrap();
             assert!(manager.args().is_err(), "{system:?}");
+        }
+    }
+
+    #[test]
+    fn a_character_reference_is_digits_alone() {
+        assert_eq!(xml_unescape("&#x41;&#65;&#xe9;").unwrap(), "AAé");
+        for text in ["&#x+41;", "&#+65;", "&#x;", "&#;", "&#x4g;", "&#6a;"] {
+            assert_eq!(
+                xml_unescape(text).unwrap_err(),
+                format!("unknown entity {text}")
+            );
         }
     }
 

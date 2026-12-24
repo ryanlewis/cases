@@ -95,11 +95,11 @@ impl Server {
             return Err(bad("it may not have a path, a query, a user or a fragment"));
         }
         let host = rest.to_ascii_lowercase();
-        let (name, port) = split_port(&host).ok_or_else(|| bad("the port is not one"))?;
+        let (name, port_text) = split_port(&host).ok_or_else(|| bad("the port is not one"))?;
         if !host_name(name) {
             return Err(bad("the host is not one"));
         }
-        if port.is_some_and(|port| port.is_empty() || port.parse::<u16>().is_err()) {
+        if port_text.is_some_and(|text| port(text).is_none()) {
             return Err(bad("the port is not one"));
         }
         match scheme.as_str() {
@@ -141,6 +141,16 @@ fn split_port(host: &str) -> Option<(&str, Option<&str>)> {
         Some((name, port)) => (name, Some(port)),
         None => (host, None),
     })
+}
+
+/// The port `text` is, digits alone and from 1 to 65535, if it is one:
+/// `parse` would take a `+` before the digits too.
+#[must_use]
+pub fn port(text: &str) -> Option<u16> {
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok().filter(|port| *port > 0)
 }
 
 /// Whether `name` is a host: a name of letters, digits, dots and dashes,
@@ -361,6 +371,37 @@ mod tests {
             "\"http://cases.sh\" is not a server's address: plain http is only for 127.0.0.1, \
              localhost and [::1]"
         );
+    }
+
+    #[test]
+    fn a_port_is_digits_from_1_to_65535() {
+        for (text, want) in [
+            ("1", Some(1)),
+            ("22", Some(22)),
+            ("080", Some(80)),
+            ("65535", Some(65535)),
+            ("", None),
+            ("0", None),
+            ("00", None),
+            ("65536", None),
+            ("+22", None),
+            ("-1", None),
+            (" 22", None),
+            ("x", None),
+            ("\u{0662}", None),
+        ] {
+            assert_eq!(port(text), want, "{text:?}");
+        }
+        for text in [
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:+9",
+            "http://[::1]:+9",
+        ] {
+            assert_eq!(
+                Server::forward(text).unwrap_err().to_string(),
+                format!("{text:?} is not a server's address: the port is not one")
+            );
+        }
     }
 
     #[test]

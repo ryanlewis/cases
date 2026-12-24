@@ -136,11 +136,11 @@ impl Home {
     }
 }
 
-/// An address where nothing listens. Port 0 takes no connection, ever (refused
-/// on Linux, unavailable on macOS): a port freed for the test could be taken
-/// by another test before the command dials it.
+/// An address where nothing listens. Port 1 is out of the range the system
+/// gives out: a port freed for the test could be taken by another test before
+/// the command dials it.
 fn nobody() -> String {
-    "http://127.0.0.1:0".to_owned()
+    "http://127.0.0.1:1".to_owned()
 }
 
 #[test]
