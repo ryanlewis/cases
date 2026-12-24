@@ -391,6 +391,19 @@ fn config_show_gives_the_forward_token_file_and_where_it_came_from() {
     );
 }
 
+/// The forward is shown with where it came from, the environment before the
+/// file, and as nothing when neither sets it.
+#[test]
+fn config_show_gives_the_forward_and_where_it_came_from() {
+    let mut env = Env::new();
+    let forward = |env: &Env| row(&env.run(["config", "show"]).stdout, "forward");
+    assert_eq!(forward(&env), "default");
+    env.config("forward = \"ssh://devbox\"\n");
+    assert_eq!(forward(&env), "ssh://devbox config");
+    env.set("CASES_FORWARD", "ssh://laptop");
+    assert_eq!(forward(&env), "ssh://laptop env");
+}
+
 /// The value and source `config show` gives `key`, as one line with single
 /// spaces.
 fn row(stdout: &str, key: &str) -> String {

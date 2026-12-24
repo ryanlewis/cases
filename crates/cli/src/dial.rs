@@ -1486,9 +1486,9 @@ mod tests {
             " ".repeat(BODY_LIMIT)
         );
         assert!(matches!(request(&at), Read::Request(_)));
-        // A head of exactly the limit is taken.
+        // A head of exactly the limit, the 64 KiB its refusal names, is taken.
         let line = "GET / HTTP/1.1\r\n";
-        let pad = HEAD_LIMIT - line.len() - "X: \r\n".len() - 2;
+        let pad = 64 * 1024 - line.len() - "X: \r\n".len() - 2;
         let at = format!("{line}X: {}\r\n\r\n", "a".repeat(pad));
         assert_eq!(at.len(), HEAD_LIMIT);
         assert!(matches!(request(&at), Read::Request(_)));
@@ -1550,7 +1550,7 @@ mod tests {
         };
         let category = |answer: &Answer| answer.body["error"]["category"].clone();
         let other = get("/v1/stores/st_0000000000000001/store/changes");
-        assert_eq!((other.status, category(&other)), (404, json!("request")));
+        assert_eq!(other, Answer::refuse(404, "request", "no such store"));
         let other = get("/v1/cli/whoami");
         assert_eq!((other.status, category(&other)), (404, json!("request")));
         let other = get(&format!("/v1/stores/{DIAL_STORE}/store/nothing"));
@@ -2198,6 +2198,39 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap();
         assert_eq!(archived, [i64::try_from(key).unwrap()]);
+    }
+
+    #[test]
+    fn a_listen_that_names_no_labels_or_kinds_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::new(dir.path().join("cases.db"));
+        let locks = Locks::new(LEASE);
+        let pipe = Holds::Connection(&locks);
+        let open = r#"{"append": {"author": "agent", "event": "open",
+            "data": "{\"kind\":\"fyi\",\"urgency\":\"today\",\"title\":\"x\"}"}}"#;
+        let opened = ask(&db, "POST", "cases", Some(open), pipe);
+        assert_eq!(opened.status, 200, "{opened:?}");
+        let listen = r#"{"wait": "w1", "worker": "lead"}"#;
+        assert_eq!(
+            ask(&db, "POST", "listen", Some(listen), pipe),
+            Answer::ok(json!({}))
+        );
+        let waits = ask(&db, "GET", "waits", None, pipe);
+        let wait = &waits.body["list"][0];
+        assert_eq!(
+            (&wait["labels"], &wait["kinds"]),
+            (&json!([]), &json!([])),
+            "{waits:?}"
+        );
+        // Lists that are not of strings are refused.
+        for lists in [r#""labels": "a""#, r#""kinds": [1]"#] {
+            let bad = format!(r#"{{"wait": "w2", "worker": "lead", {lists}}}"#);
+            assert_eq!(
+                ask(&db, "POST", "listen", Some(&bad), pipe),
+                Answer::refuse(400, "request", "a list is not of strings"),
+                "{lists}"
+            );
+        }
     }
 
     #[test]
