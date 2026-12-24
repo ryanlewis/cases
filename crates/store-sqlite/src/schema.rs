@@ -287,9 +287,10 @@ pub(crate) fn check_version(conn: &Connection, path: &Path) -> Result<(), Error>
 /// first table.
 ///
 /// The switch turns a read lock into a write lock, which SQLite refuses at
-/// once with `SQLITE_BUSY` rather than wait out the busy timeout. So a writer
-/// that races another to make the store tries again until the timeout. Once
-/// the other writer has switched, the mode is set.
+/// once with `SQLITE_BUSY`, rather than wait out the busy timeout, while
+/// another connection writes. So a writer that races another to make the
+/// store tries again until the timeout. Once the other writer has switched,
+/// the mode is set.
 fn use_wal(conn: &Connection, path: &Path, busy_timeout: Duration) -> Result<(), Error> {
     let deadline = Instant::now() + busy_timeout;
     loop {

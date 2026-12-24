@@ -64,8 +64,9 @@ The tarballs and their integrity, from `https://registry.npmjs.org/<name>/<versi
 - https://registry.npmjs.org/mermaid/-/mermaid-12.3.0.tgz
   `sha512-4113TdXeLAsMruJ79OpFL5O8+LTFXhQqZ260rF3tgUmiNAtRm4Uume04I+65PRN6yZ69J4f8rVYWW8zRk65UYw==`
 
-The fonts are for the keel look: Inter for the chrome and prose, JetBrains
-Mono for ids and code. Each is one variable woff2, weights 100 to 900 (Inter)
+The fonts are for the keel look, Inter for the chrome and prose and JetBrains
+Mono for ids and code, and for the mono look, JetBrains Mono for everything.
+Each is one variable woff2, weights 100 to 900 (Inter)
 and 100 to 800 (JetBrains Mono), cut by Fontsource to the Latin range that
 the `@font-face` rules in `style.css` name as their `unicode-range`; a
 character outside it is drawn in the system face that follows in the stack.

@@ -336,10 +336,10 @@ fn park_is_a_command_of_its_own() {
     assert!(help.contains("\n  park "), "{help}");
 }
 
-/// Only open reads `CASES_WORKER` and `CASES_LABEL` (AG-01): list and wait
+/// List and wait do not read `CASES_WORKER` and `CASES_LABEL` (AG-01): they
 /// filter by what they are given, not by the environment.
 #[test]
-fn only_open_reads_the_worker_and_label_from_the_environment() {
+fn list_and_wait_do_not_read_the_worker_and_label_from_the_environment() {
     let mut env = Env::new();
     let other = env.open(&[
         "--kind",

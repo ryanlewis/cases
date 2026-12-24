@@ -31,7 +31,7 @@ This installs a cask, so on Linux it needs a recent Homebrew.
 By hand, from the latest release. This needs the GitHub CLI, `gh`, installed and logged in. Set `target` to your machine's: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-musl` or `aarch64-unknown-linux-musl`.
 
 ```sh
-version=$(gh release view --repo ryanlewis/cases --json tagName -q .tagName | sed 's/^v//')
+version=$(gh release list --repo ryanlewis/cases --limit 1 --json tagName -q '.[0].tagName' | sed 's/^v//')
 target=aarch64-apple-darwin
 cd "$(mktemp -d)"
 gh release download "v$version" --repo ryanlewis/cases \
