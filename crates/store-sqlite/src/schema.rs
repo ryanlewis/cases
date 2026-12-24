@@ -317,6 +317,7 @@ fn use_wal(conn: &Connection, path: &Path, busy_timeout: Duration) -> Result<(),
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -817,6 +818,23 @@ CREATE TABLE archive_events (
         reader
     }
 
+    /// What [`use_wal`] gives within 5 s, and `conn` again: on another
+    /// thread, so that one that never gives up fails the test, not hangs it.
+    fn within_bound(
+        conn: Connection,
+        path: &Path,
+        timeout: Duration,
+    ) -> (Result<(), crate::Error>, Connection) {
+        let path = path.to_owned();
+        let (send, got) = mpsc::channel();
+        thread::spawn(move || {
+            let used = use_wal(&conn, &path, timeout);
+            let _ = send.send((used, conn));
+        });
+        got.recv_timeout(Duration::from_secs(5))
+            .expect("it ended within 5 s")
+    }
+
     fn journal_mode(conn: &Connection) -> String {
         conn.query_row("PRAGMA journal_mode", [], |row| row.get(0))
             .unwrap()
@@ -840,7 +858,8 @@ CREATE TABLE archive_events (
         std::fs::write(&path, [7; 4096]).unwrap();
         let conn = Connection::open(&path).unwrap();
         let start = Instant::now();
-        let error = use_wal(&conn, &path, Duration::from_secs(5)).unwrap_err();
+        let (used, _) = within_bound(conn, &path, Duration::from_secs(3));
+        let error = used.unwrap_err();
         assert!(
             start.elapsed() < Duration::from_secs(1),
             "{:?}",
@@ -859,8 +878,9 @@ CREATE TABLE archive_events (
         let _reader = reading(&path);
         let timeout = Duration::from_millis(100);
         let start = Instant::now();
-        let error = use_wal(&conn, &path, timeout).unwrap_err();
+        let (used, conn) = within_bound(conn, &path, timeout);
         let took = start.elapsed();
+        let error = used.unwrap_err();
         assert!(timeout <= took && took < 2 * timeout, "{took:?}");
         assert!(
             matches!(&error, crate::Error::Sqlite(e) if crate::error::is_busy(e)),
