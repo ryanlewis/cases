@@ -149,6 +149,10 @@ jobs:
         with:
           node-version-file: crates/cli/src/commands/serve/web/.node-version
 
+      - name: Fail on purpose
+        if: matrix.config == 'release'
+        run: exit 1
+
       - name: Lint
         run: cargo clippy ${{ matrix.args }} --all-targets --locked -- -D warnings
 
