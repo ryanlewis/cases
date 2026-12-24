@@ -34,8 +34,10 @@ done
 "#;
 
 /// The start of a script that would read its stdin for ever if it were not
-/// killed: it is ended after 5 s.
-const ENDS: &str = "(sleep 5; kill $$) <&- >/dev/null 2>&1 &\n";
+/// killed: after 5 s it logs `outlived`, which fails its test, and ends.
+/// The pid it ends is still the script's own: what waits here is in its
+/// process group, and no id is used again while its group lasts.
+const ENDS: &str = "(sleep 5; echo outlived >> \"$LOG\"; kill $$) <&- >/dev/null 2>&1 &\n";
 
 /// A directory for a test's log, and the store over `script` run by `sh`,
 /// with `LOG` set to the log and `vars` set too.
@@ -105,7 +107,8 @@ fn requests_go_over_one_child_while_it_lasts() {
 /// The store over `script`, which answers `{"version":"7"}`, read once,
 /// then `after` with the test's directory, and then written to once: a
 /// write is not sent again, so it fails if the connection the read left is
-/// used when it should not be. Gives how many children were started.
+/// used when it should not be. No child outlives it (see [`ENDS`]). Gives
+/// how many children were started.
 fn read_then_write(script: &str, after: impl FnOnce(&Path)) -> usize {
     let (dir, store) = over(script, &[("ANSWER", r#"{"version":"7"}"#)], quick());
     store.version().unwrap();
@@ -114,6 +117,8 @@ fn read_then_write(script: &str, after: impl FnOnce(&Path)) -> usize {
     store
         .archive(&cases_core::Key::new(1).unwrap(), Some(1))
         .unwrap();
+    let lines = log(dir.path());
+    assert!(!lines.contains(&"outlived".to_owned()), "{lines:?}");
     starts(dir.path())
 }
 
@@ -808,31 +813,35 @@ fn logged(dir: &Path, line: &str) -> bool {
 
 #[test]
 fn a_hold_is_a_child_of_its_own_kept_until_it_is_dropped() {
-    // Dropped, the child has the grace, 200 ms, to log that its stdin
-    // closed: a busy machine gets three goes at it.
-    let ended = (0..3).any(|_| {
-        let (dir, store) = over(&holding("200 OK"), &[("ANSWER", "{}")], quick());
-        let hold = store.hold(&[("worker", "lead"), ("id", "UkLWZ")]).unwrap();
-        let lines = log(dir.path());
-        assert_eq!(
-            lines[1],
-            format!("POST /v1/stores/{DIAL_STORE}/store/lock HTTP/1.1")
-        );
-        assert!(
-            lines.contains(&"Content-Type: application/json".to_owned()),
-            "{lines:?}"
-        );
-        // Its answer read, the child is kept: it has not ended.
-        thread::sleep(Duration::from_millis(200));
-        assert!(!log(dir.path()).contains(&"end".to_owned()));
-        // It was given no lease: it is held while the connection lasts.
-        assert_eq!(hold.left(), Ok(None));
-        assert_eq!(hold.check(), Ok(()));
-        drop(hold);
-        assert_eq!(starts(dir.path()), 1);
-        logged(dir.path(), "end")
-    });
-    assert!(ended);
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let script = format!("echo $$ > \"$LOG.pid\"\n{SERVE}");
+    let (dir, store) = over(&script, &[("ANSWER", "{}")], quick());
+    let hold = store.hold(&[("worker", "lead"), ("id", "UkLWZ")]).unwrap();
+    let lines = log(dir.path());
+    assert_eq!(
+        lines[1],
+        format!("POST /v1/stores/{DIAL_STORE}/store/lock HTTP/1.1")
+    );
+    assert!(
+        lines.contains(&"Content-Type: application/json".to_owned()),
+        "{lines:?}"
+    );
+    // It was given no lease: it is held while the connection lasts.
+    assert_eq!(hold.left(), Ok(None));
+    assert_eq!(hold.check(), Ok(()));
+    // Its answer read, the child is kept: it runs until the drop, which
+    // returns once it has ended and been reaped.
+    let pid = Pid::from_raw(log_pid(dir.path())).expect("a pid");
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+    let ended = || waitid(WaitId::Pid(pid), options);
+    assert!(matches!(ended(), Ok(None)), "{:?}", ended());
+    drop(hold);
+    assert!(
+        matches!(ended(), Err(rustix::io::Errno::CHILD)),
+        "{:?}",
+        ended()
+    );
+    assert_eq!(starts(dir.path()), 1);
 }
 
 /// A far side too old for leases lets go as the connection ends, so a
@@ -1203,7 +1212,10 @@ fn a_write_whose_answer_timed_out_is_not_stored_later() {
         log(dir.path())
     );
     thread::sleep(Duration::from_secs(1));
-    assert!(!log(dir.path()).contains(&"stored".to_owned()));
+    let lines = log(dir.path());
+    for late in ["stored", "outlived"] {
+        assert!(!lines.contains(&late.to_owned()), "{lines:?}");
+    }
 }
 
 /// A hold's release whose answer does not come in time is not given up
