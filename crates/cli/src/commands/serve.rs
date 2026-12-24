@@ -64,6 +64,10 @@ const LOG_LINES: usize = 5;
 /// them: a write takes far less, and a held poll is let go.
 const STOP_LEFT: Duration = Duration::from_secs(1);
 
+/// How long a forced stop waits for the instance file to be removed.
+#[cfg(unix)]
+const REMOVE_LIMIT: Duration = Duration::from_secs(2);
+
 /// The arguments of `cases serve`.
 #[derive(Debug, clap::Args)]
 pub(crate) struct Args {
@@ -639,18 +643,23 @@ fn begins_stop(begun: &AtomicBool, first: &mut Option<tokio::sync::oneshot::Send
 }
 
 /// Ends serve at once with `code`, after it removes the instance file that
-/// `recorded` names and `restore` puts the terminal back. A terminal whose
-/// output is stopped (Ctrl-S) holds the write that shows the cursor, so the
-/// file goes first: serve exits after a moment whatever the write does.
+/// `recorded` names and `restore` puts the terminal back. Each has a limit,
+/// past which serve exits whatever it does: the removal, which a busy
+/// machine can slow, 2 s ([`REMOVE_LIMIT`]), and the terminal 200 ms from
+/// then. A terminal whose output is stopped (Ctrl-S) holds the write that
+/// shows the cursor, so the file goes first.
 #[cfg(unix)]
 fn force_exit(code: i32, recorded: Option<&(PathBuf, i32)>, restore: &Restore) -> ! {
+    let (done, removed) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
+        let _ = removed.recv_timeout(REMOVE_LIMIT);
         std::thread::sleep(Duration::from_millis(200));
         std::process::exit(code);
     });
     if let Some((store, pid)) = recorded {
         let _ = instance::remove(store, *pid);
     }
+    let _ = done.send(());
     // Held until the exit: keys taken after this found nothing to put back
     // would be left raw, so `arm` waits here until serve is gone.
     let mut slot = restore.lock().unwrap_or_else(PoisonError::into_inner);
