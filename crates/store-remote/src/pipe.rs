@@ -49,7 +49,8 @@ const STDERR_GRACE: Duration = Duration::from_millis(200);
 /// connection is dropped with no write stuck, before it is killed.
 const CLOSE_GRACE: Duration = Duration::from_millis(200);
 
-/// The most an answer's head may hold, read by [`Pipe::exchange`].
+/// The most an answer's head may hold, with the blank line that ends it,
+/// read by [`Pipe::exchange`].
 const ANSWER_HEAD_LIMIT: usize = 64 * 1024;
 
 /// How a forwarded store is dialled: the program to run, its arguments and
@@ -541,10 +542,13 @@ impl Pipe {
 /// there, or `None` until it is.
 fn answer_in(got: &[u8], limit: u64) -> Result<Option<(u16, Vec<u8>)>, ureq::Error> {
     let bad = |why: &str| ureq::Error::Io(io::Error::new(io::ErrorKind::InvalidData, why));
-    let Some(end) = got.windows(4).position(|w| w == b"\r\n\r\n") else {
-        if got.len() > ANSWER_HEAD_LIMIT {
-            return Err(bad("the answer's head is over 64 KiB"));
-        }
+    let end = got.windows(4).position(|w| w == b"\r\n\r\n");
+    // The head with its blank line, or as much of it as is there: checked
+    // for both, so that a head over the limit is refused however it comes.
+    if end.map_or(got.len(), |end| end + 4) > ANSWER_HEAD_LIMIT {
+        return Err(bad("the answer's head is over 64 KiB"));
+    }
+    let Some(end) = end else {
         return Ok(None);
     };
     let head =
@@ -1452,6 +1456,45 @@ mod tests {
             ],
             "the answer's line has a bare CR or LF",
         );
+    }
+
+    #[test]
+    fn a_head_over_the_limit_is_refused_however_it_comes() {
+        let start = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX: ";
+        // Of `size` bytes, with the blank line that ends it, and its body.
+        let sent = |size: usize| {
+            let pad = "a".repeat(size - start.len() - 4);
+            format!("{start}{pad}\r\n\r\n{{}}").into_bytes()
+        };
+        for (size, taken) in [
+            (ANSWER_HEAD_LIMIT - 1, true),
+            (ANSWER_HEAD_LIMIT, true),
+            (ANSWER_HEAD_LIMIT + 1, false),
+            (ANSWER_HEAD_LIMIT + 2, false),
+            (ANSWER_HEAD_LIMIT + 16 * 1024, false),
+        ] {
+            let sent = sent(size);
+            // At once, as a pipe is read, and with the last byte of the head
+            // or of the body to come.
+            for piece in [sent.len(), 16 * 1024, size - 1, sent.len() - 1] {
+                let read = (1..=sent.len().div_ceil(piece))
+                    .map(|n| answer_in(&sent[..sent.len().min(n * piece)], 10))
+                    .find(|read| !matches!(read, Ok(None)))
+                    .unwrap();
+                match read {
+                    Ok(answer) => {
+                        assert!(taken, "{size} by {piece}");
+                        assert_eq!(answer, Some((200, b"{}".to_vec())));
+                    }
+                    Err(ureq::Error::Io(error)) => {
+                        assert!(!taken, "{size} by {piece}: {error}");
+                        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                        assert_eq!(error.to_string(), "the answer's head is over 64 KiB");
+                    }
+                    Err(error) => panic!("{size} by {piece}: {error:?}"),
+                }
+            }
+        }
     }
 
     #[test]
