@@ -372,12 +372,6 @@ impl Client {
         }
     }
 
-    /// The forwarded store's dial, for a client over a pipe.
-    #[must_use]
-    pub fn dialled(&self) -> Option<&Dial> {
-        self.dial.as_ref()
-    }
-
     /// Whether it reaches a forwarded store, over a pipe ([`Client::dial`])
     /// or over HTTP ([`Client::forward`]).
     #[must_use]

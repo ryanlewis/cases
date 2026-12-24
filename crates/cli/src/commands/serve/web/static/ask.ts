@@ -25,11 +25,6 @@ export function groups(cases: Case[]): { group: Group; label: string; cases: Cas
   return GROUPS.map((g) => ({ ...g, cases: cases.filter((c) => group(c) === g.group) })).filter((g) => g.cases.length);
 }
 
-// The cases in the order the grouped inbox draws them.
-export function ordered(cases: Case[]): Case[] {
-  return groups(cases).flatMap((g) => g.cases);
-}
-
 // A line without its markdown emphasis and code marks. A lone underscore
 // stays, since it is more often part of a name than emphasis.
 function plain(line: string): string {
