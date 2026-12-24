@@ -31,7 +31,7 @@ cargo mutants -p cases-core -p cases-id -p cases-store-sqlite -p cases-store-rem
 Install the tools with `cargo install --locked cargo-deny cargo-mutants cargo-semver-checks`. CI runs all of the checks.
 
 - `cargo deny check` checks advisories, licences and sources against `deny.toml`.
-- `cargo mutants` changes the code of the core, the ids and the stores in small ways, and expects a test to fail each time. A pull request mutates only the code it changes; the full run is weekly. Kill a survivor with a test, or exclude it in `.cargo/mutants.toml` with the reason.
+- `cargo mutants` changes the code of the core, the ids and the stores in small ways, and expects a test to fail each time. A pull request mutates only the code it changes; the full run is weekly, in shards, unless main has not changed since the last one that passed. Kill a survivor with a test, or exclude it in `.cargo/mutants.toml` with the reason.
 - `semver-check.sh` compares the public APIs of `cases-core` and `cases-id` with the base. A breaking change fails until the pull request bumps that crate's version.
 - `check-vector-changes.py` refuses a change to `spec/vectors/` without a line in `CHANGES.md` naming the vector by its description.
 - The last line type-checks the inbox's TypeScript and runs its tests. npm is used only for this check, never for the build.
