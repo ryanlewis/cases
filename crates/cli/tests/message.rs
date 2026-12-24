@@ -354,3 +354,15 @@ fn doing_sets_the_line_of_a_listening_worker() {
     let out = env.cases(&["doing", "x"]);
     assert!(out.stderr.contains("doing needs --worker"), "{out:?}");
 }
+
+/// A store that cannot be read is said to be that, not a worker that is not
+/// listening.
+#[test]
+fn doing_on_a_store_that_cannot_be_read_says_so() {
+    let env = Env::new();
+    std::fs::write(&env.store, "not a database, but a file of text").unwrap();
+    let out = env.cases(&["doing", "rebasing", "--worker", "bun-pins"]);
+    assert_eq!(out.code, 1, "{out:?}");
+    assert!(out.stderr.contains("file is not a database"), "{out:?}");
+    assert!(!out.stderr.contains("not listening"), "{out:?}");
+}

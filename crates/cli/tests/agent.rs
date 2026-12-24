@@ -32,6 +32,28 @@ fn pickup_records_who_read_the_answer() {
     assert!(case.pickup().unwrap().picked_up_at.is_some());
 }
 
+/// `--by` says which session read the answer; the event is still written as
+/// the case's worker, whose case it is.
+#[test]
+fn a_pickup_by_another_session_is_written_as_the_worker() {
+    let env = Env::new();
+    let id = env.open(&[
+        "--kind",
+        "fyi",
+        "--urgency",
+        "today",
+        "--title",
+        "T",
+        "--worker",
+        "bun-pins",
+    ]);
+    env.write(&id, "human", "answer", r#"{"ack": true}"#);
+    env.ok(&["pickup", &id, "--by", "second-session"]);
+    assert_eq!(env.case(&id).pickup().unwrap().by, "second-session");
+    let shown = json(&env.ok(&["show", &id, "--json"]));
+    assert_eq!(shown["events"][2]["actor"]["name"], "bun-pins", "{shown}");
+}
+
 #[test]
 fn pickup_at_a_revision_the_case_has_left_is_refused_as_stale() {
     let env = Env::new();

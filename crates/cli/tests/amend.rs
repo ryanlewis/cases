@@ -437,6 +437,24 @@ fn amend_reopens_a_picked_up_signoff_with_a_new_title_and_links() {
     assert_eq!(env.case(&id).state(), cases_core::State::Answered);
 }
 
+/// Only a refusal that `--reopen` would lift says to pass it: not a stale
+/// one, which keeps its own exit code, nor one of a case that is closed.
+#[test]
+fn a_refused_amend_names_reopen_only_where_it_would_help() {
+    let env = Env::new();
+    let id = env.open_fyi("T");
+    env.write(&id, "human", "answer", r#"{"ack": true}"#);
+    let amend = ["amend", &id, "--context", "x"];
+    let stale = env.refused_as_stale(&id, 1, 2, &[&amend[..], &["--revision", "1"]].concat());
+    assert!(!stale.contains("--reopen"), "{stale}");
+    let answered = env.refused(&id, 3, &amend);
+    assert!(answered.contains("pass --reopen"), "{answered}");
+    env.ok(&["pickup", &id]);
+    env.ok(&["close", &id, "--outcome", "Done."]);
+    let closed = env.refused(&id, 3, &amend);
+    assert!(!closed.contains("--reopen"), "{closed}");
+}
+
 /// An option an amend adds is warned of as open warns of it, by the number
 /// it takes after the case's options.
 #[test]

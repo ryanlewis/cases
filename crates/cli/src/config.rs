@@ -705,7 +705,7 @@ mod tests {
     fn a_toml_error_names_its_line_and_column() {
         let error = config("store = \"a\"\nlisten = \n").unwrap_err();
         assert!(
-            error.starts_with("invalid TOML: line 2, column "),
+            error.starts_with("invalid TOML: line 2, column 10: "),
             "{error}"
         );
         assert!(!error.contains('\n'), "{error}");
