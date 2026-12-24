@@ -895,6 +895,12 @@ mod properties;
 mod tests {
     use super::*;
 
+    /// How long, in seconds, a child runs that is to be killed at once: far
+    /// longer than that takes, and not for ever, so that one that is not
+    /// killed fails its test rather than hangs it.
+    #[cfg(unix)]
+    const RUNS_ON: &str = "5";
+
     /// A reader that gives what it is told to, read by read, then its end.
     struct Script(VecDeque<io::Result<&'static [u8]>>);
 
@@ -1012,7 +1018,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stuck_pipe_s_child_is_killed_at_once() {
-        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args(["30"]));
+        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args([RUNS_ON]));
         // A grace is never shorter than itself, so one drop inside it is
         // enough, and a busy machine gets three goes at one.
         let inside = (0..3).any(|_| {
@@ -1039,7 +1045,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_pipe_whose_answer_timed_out_kills_its_child_at_once() {
-        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args(["30"]));
+        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args([RUNS_ON]));
         let inside = (0..3).any(|_| {
             let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
             let exchanged = pipe.exchange(
@@ -1066,7 +1072,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_pipe_dropped_with_its_answer_due_kills_its_child_at_once() {
-        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args(["30"]));
+        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args([RUNS_ON]));
         let inside = (0..3).any(|_| {
             let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
             pipe.write(
@@ -1088,7 +1094,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_pipe_whose_answer_timed_out_takes_no_other_request() {
-        let dial = Arc::new(Dial::new("sh", "exec:sh").args(["-c", "cat >/dev/null"]));
+        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args([RUNS_ON]));
         for give_up in [true, false] {
             let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
             let request = b"GET / HTTP/1.1\r\n\r\n";
@@ -1112,7 +1118,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_wait_for_100_continue_that_ends_leaves_the_pipe_taking_the_body() {
-        let dial = Arc::new(Dial::new("cat", "exec:cat"));
+        let dial = Arc::new(Dial::new("sleep", "exec:sleep").args([RUNS_ON]));
         let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
         let waited = Transport::await_input(
             &mut pipe,
@@ -1531,8 +1537,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_write_not_done_in_time_leaves_the_pipe_stuck() {
-        // The child reads nothing for 1 s, and then all it is sent.
-        let dial = Arc::new(Dial::new("sh", "far").args(["-c", "sleep 1; cat > /dev/null"]));
+        // The child reads nothing for 1 s, and then all of the first write.
+        let reads = "sleep 1; head -c 204800 > /dev/null";
+        let dial = Arc::new(Dial::new("sh", "far").args(["-c", reads]));
         let mut pipe = Pipe::start(&dial, 1024, 1024).unwrap();
         let large = vec![b'x'; 200 * 1024];
         let start = Instant::now();

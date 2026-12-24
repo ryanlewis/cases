@@ -15,6 +15,10 @@ use crate::client::Limits;
 use crate::fake::{Fake, Fault, TOKEN};
 use crate::{Client, Error, RemoteStore};
 
+/// Longer than any test's requests take: the deadline of a test's client, so
+/// that one that tries again for ever fails its test rather than hangs it.
+pub(crate) const LONG: Duration = Duration::from_secs(10);
+
 /// Limits short enough for a test.
 pub(crate) fn quick() -> Limits {
     Limits {
@@ -36,6 +40,7 @@ pub(crate) fn quick() -> Limits {
 
 fn client(fake: &Fake) -> Client {
     Client::with_limits(fake.url().parse().unwrap(), TOKEN.parse().unwrap(), quick())
+        .with_deadline(Some(Instant::now() + LONG))
 }
 
 /// A fake with one store, and the store.
