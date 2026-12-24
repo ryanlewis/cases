@@ -52,9 +52,9 @@ tokio = { version = "1.53.3", features = ["macros", "net", "rt", "signal", "sync
 form_urlencoded = "1.2.2"
 # The operating system's random bytes, for serve's CSRF token and boot id.
 getrandom = "0.4.3"
-# The vendored mermaid, which build.rs gzips into the binary: unzipped for a
-# request that does not take gzip, and by the test that checks each file
-# against its release. Only the miniz_oxide backend, in Rust: the default
+# The inbox's scripts and stylesheet, which build.rs gzips into the binary:
+# unzipped for a request that does not take gzip, and by the tests that
+# check them. Only the miniz_oxide backend, in Rust: the default
 # features would also lock zlib-rs, which is never built.
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 
@@ -111,7 +111,7 @@ oxc_ast = "=0.163.0"
 oxc_ast_visit = "=0.163.0"
 oxc_parser = "=0.163.0"
 oxc_span = "=0.163.0"
-# build.rs gzips the vendored mermaid (web/static/vendor/mermaid/).
+# build.rs gzips the inbox's scripts and stylesheet.
 flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]

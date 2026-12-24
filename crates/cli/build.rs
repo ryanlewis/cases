@@ -1,13 +1,13 @@
 //! The inbox's modules, `web/static/*.ts`, as the JavaScript the browser
 //! runs: each with its types blanked (see `build/strip.rs`), written to
-//! `$OUT_DIR/static/` for `commands::serve::page` to embed. No node and no
-//! npm: `tsc --noEmit` checks the types in CI, and this only strips them.
-//! A file that does not strip fails the build.
+//! `$OUT_DIR/static/`. No node and no npm: `tsc --noEmit` checks the types
+//! in CI, and this only strips them. A file that does not strip fails the
+//! build.
 //!
-//! It also gzips the vendored mermaid, `web/static/vendor/mermaid/`, into
-//! `$OUT_DIR/mermaid/`, and lists the files it wrote in
-//! `$OUT_DIR/mermaid.rs`, for the page to embed and serve gzipped: over a
-//! megabyte of script that a page only loads when a case has a diagram.
+//! It gzips those modules, the stylesheet and the vendored libraries, near
+//! 1.6 MB of text, into `$OUT_DIR/gzipped/`, and lists the files it wrote
+//! in `$OUT_DIR/gzipped.rs`, for `commands::serve::page` to embed and serve
+//! gzipped.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -27,9 +27,6 @@ const WEB: &str = "src/commands/serve/web/static";
 /// The files loaded as plain scripts, not modules.
 const SCRIPTS: &[&str] = &["theme.ts"];
 
-/// The vendored mermaid, served gzipped.
-const MERMAID: &str = "src/commands/serve/web/static/vendor/mermaid";
-
 fn main() -> ExitCode {
     println!("cargo::rerun-if-changed={WEB}");
     println!("cargo::rerun-if-changed=build/strip.rs");
@@ -37,11 +34,8 @@ fn main() -> ExitCode {
         println!("cargo::error=OUT_DIR is not set");
         return ExitCode::FAILURE;
     };
-    if let Err(error) = gzip(MERMAID, Path::new(&out)) {
-        println!("cargo::error=gzipping {MERMAID}: {}", one_line(&error));
-        return ExitCode::FAILURE;
-    }
-    let out = Path::new(&out).join("static");
+    let root = Path::new(&out);
+    let out = root.join("static");
     let mut failed = false;
     let mut names: Vec<String> = match fs::read_dir(WEB) {
         Ok(dir) => dir
@@ -61,8 +55,8 @@ fn main() -> ExitCode {
         println!("cargo::error=creating {}: {error}", out.display());
         return ExitCode::FAILURE;
     }
-    for name in names {
-        let path = Path::new(WEB).join(&name);
+    for name in &names {
+        let path = Path::new(WEB).join(name);
         let source = match fs::read_to_string(&path) {
             Ok(source) => source,
             Err(error) => {
@@ -73,7 +67,7 @@ fn main() -> ExitCode {
         };
         match strip::strip(&source, SCRIPTS.contains(&name.as_str())) {
             Ok(js) => {
-                let to = out.join(Path::new(&name).with_extension("js"));
+                let to = out.join(Path::new(name).with_extension("js"));
                 if let Err(error) = fs::write(&to, js) {
                     println!("cargo::error={}: {error}", to.display());
                     failed = true;
@@ -88,49 +82,73 @@ fn main() -> ExitCode {
         }
     }
     if failed {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
+        return ExitCode::FAILURE;
     }
+    if let Err(error) = gzip(root, &names) {
+        println!("cargo::error=gzipping {WEB}: {}", one_line(&error));
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
 }
 
-/// Each file under `dir` gzipped into `out/mermaid/`, at its path under
-/// `dir`, and `out/mermaid.rs`: the files as the page's `File`s, each at
-/// `vendor/mermaid/<path>`. The gzip header records no time and no name,
-/// so the same file always gzips to the same bytes, and the build is the
-/// same wherever it runs.
-fn gzip(dir: &str, out: &Path) -> Result<(), String> {
-    let mut files = Vec::new();
-    walk(Path::new(dir), &mut files)?;
+/// The stylesheet, the modules `names` as stripped into `out/static/`, and
+/// the vendored libraries, each gzipped into `out/gzipped/` at its path
+/// under `/static/`, and `out/gzipped.rs`: the files as the page's `File`s.
+/// The gzip header records no time and no name, so the same file always
+/// gzips to the same bytes, and the build is the same wherever it runs.
+fn gzip(out: &Path, names: &[String]) -> Result<(), String> {
+    let web = Path::new(WEB);
+    let mut files = vec![(PathBuf::from("style.css"), web.join("style.css"))];
+    // By name, not by what is in the folder, which keeps the script of a
+    // module since removed.
+    for name in names {
+        let js = Path::new(name).with_extension("js");
+        let stripped = out.join("static").join(&js);
+        files.push((js, stripped));
+    }
+    let mut vendored = Vec::new();
+    walk(&web.join("vendor"), &mut vendored)?;
+    for file in vendored {
+        let path = file.strip_prefix(web).map_err(|error| error.to_string())?;
+        files.push((path.to_owned(), file.clone()));
+    }
     files.sort();
     let mut list = String::from("&[\n");
-    for file in files {
-        let path = file
-            .strip_prefix(dir)
-            .map_err(|error| error.to_string())?
+    for (path, file) in files {
+        let Some(kind) = kind(&file) else { continue };
+        let path = path
             .to_str()
-            .ok_or_else(|| format!("{} is not UTF-8", file.display()))?
-            .to_owned();
+            .ok_or_else(|| format!("{} is not UTF-8", file.display()))?;
         let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
         let mut gz = GzEncoder::new(Vec::new(), Compression::best());
         gz.write_all(&bytes).map_err(|error| error.to_string())?;
         let gz = gz.finish().map_err(|error| error.to_string())?;
-        let to = out.join("mermaid").join(format!("{path}.gz"));
+        let to = out.join("gzipped").join(format!("{path}.gz"));
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
         }
         fs::write(&to, gz).map_err(|error| format!("{}: {error}", to.display()))?;
         let _ = writeln!(
             list,
-            "    File {{ path: {:?}, kind: JS, bytes: include_bytes!({:?}) }},",
-            format!("vendor/mermaid/{path}"),
+            "    File {{ path: {path:?}, kind: {kind}, bytes: include_bytes!({:?}) }},",
             to.to_str()
                 .ok_or_else(|| format!("{} is not UTF-8", to.display()))?,
         );
     }
     list.push_str("]\n");
-    let to = out.join("mermaid.rs");
+    let to = out.join("gzipped.rs");
     fs::write(&to, list).map_err(|error| format!("{}: {error}", to.display()))
+}
+
+/// The page's name for the type of `file`, or `None` for a vendored file
+/// that is no script: a font, which gzip does not make smaller, a licence
+/// or the README.
+fn kind(file: &Path) -> Option<&'static str> {
+    match file.extension()?.to_str()? {
+        "css" => Some("CSS"),
+        "js" | "mjs" => Some("JS"),
+        _ => None,
+    }
 }
 
 /// The files under `dir`, at any depth, into `files`, but for hidden ones.
