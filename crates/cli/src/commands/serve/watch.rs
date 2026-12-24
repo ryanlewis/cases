@@ -975,6 +975,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (db, watch) = watch(&dir.path().join("later").join("cases.db"));
         assert!(watch.read().unwrap().cases.is_empty());
+        assert_eq!(watch.notified(), 0);
         fyi(&db);
         watch.read().unwrap();
         assert_eq!(watch.notified(), 1);
