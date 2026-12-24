@@ -4,8 +4,8 @@
 //! an `ETag` and `Cache-Control: no-cache`, so a reload after an upgrade
 //! always gets the new build, and the page names its build, so a page the
 //! browser takes from its cache without asking knows it is an older one.
-//! The vendored mermaid is in the binary gzipped, and served so to a
-//! browser, which always takes gzip.
+//! The stylesheet and the scripts are in the binary gzipped, and served so
+//! to a browser, which always takes gzip.
 
 use std::io::Read as _;
 use std::sync::LazyLock;
@@ -30,6 +30,7 @@ pub(crate) const CSP: &str = "default-src 'self'; \
 /// The page, for every page path: the SPA picks the view from the path.
 const INDEX: &[u8] = include_bytes!("web/index.html");
 
+const CSS: &str = "text/css; charset=utf-8";
 const JS: &str = "text/javascript; charset=utf-8";
 const SVG: &str = "image/svg+xml";
 const WOFF2: &str = "font/woff2";
@@ -42,137 +43,11 @@ struct File {
     bytes: &'static [u8],
 }
 
-/// The files under `/static/`: the stylesheet, the SPA's modules, which
-/// build.rs strips of their types from `web/static/*.ts` into `$OUT_DIR`,
-/// the glyphs a look draws for each kind of case, under `kinds/<look>/`,
-/// the mark, Tray, under `brand/`, and the vendored libraries and fonts, as
-/// they are in `web/static/vendor/` (see its README).
+/// The files under `/static/` that gzip would not make much smaller: the
+/// glyphs a look draws for each kind of case, under `kinds/<look>/`, the
+/// mark, Tray, under `brand/`, and the vendored fonts, as they are in
+/// `web/static/vendor/` (see its README).
 const FILES: &[File] = &[
-    File {
-        path: "style.css",
-        kind: "text/css; charset=utf-8",
-        bytes: include_bytes!("web/static/style.css"),
-    },
-    File {
-        path: "theme.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/theme.js")),
-    },
-    File {
-        path: "app.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/app.js")),
-    },
-    File {
-        path: "api.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/api.js")),
-    },
-    File {
-        path: "ask.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/ask.js")),
-    },
-    File {
-        path: "case.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/case.js")),
-    },
-    File {
-        path: "code.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/code.js")),
-    },
-    File {
-        path: "backdrop.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/backdrop.js")),
-    },
-    File {
-        path: "compose.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/compose.js")),
-    },
-    File {
-        path: "diagram.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/diagram.js")),
-    },
-    File {
-        path: "followup.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/followup.js")),
-    },
-    File {
-        path: "fresh.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/fresh.js")),
-    },
-    File {
-        path: "html.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/html.js")),
-    },
-    File {
-        path: "ids.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/ids.js")),
-    },
-    File {
-        path: "kinds.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/kinds.js")),
-    },
-    File {
-        path: "keys.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/keys.js")),
-    },
-    File {
-        path: "lists.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/lists.js")),
-    },
-    File {
-        path: "links.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/links.js")),
-    },
-    File {
-        path: "markdown.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/markdown.js")),
-    },
-    File {
-        path: "options.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/options.js")),
-    },
-    File {
-        path: "page.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/page.js")),
-    },
-    File {
-        path: "props.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/props.js")),
-    },
-    File {
-        path: "routes.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/routes.js")),
-    },
-    File {
-        path: "thread.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/thread.js")),
-    },
-    File {
-        path: "time.js",
-        kind: JS,
-        bytes: include_bytes!(concat!(env!("OUT_DIR"), "/static/time.js")),
-    },
     File {
         path: "kinds/daylight/decision.svg",
         kind: SVG,
@@ -269,26 +144,6 @@ const FILES: &[File] = &[
         bytes: include_bytes!("web/static/brand/mark-accent-dark.svg"),
     },
     File {
-        path: "vendor/preact.module.js",
-        kind: JS,
-        bytes: include_bytes!("web/static/vendor/preact.module.js"),
-    },
-    File {
-        path: "vendor/hooks.module.js",
-        kind: JS,
-        bytes: include_bytes!("web/static/vendor/hooks.module.js"),
-    },
-    File {
-        path: "vendor/htm.module.js",
-        kind: JS,
-        bytes: include_bytes!("web/static/vendor/htm.module.js"),
-    },
-    File {
-        path: "vendor/marked.esm.js",
-        kind: JS,
-        bytes: include_bytes!("web/static/vendor/marked.esm.js"),
-    },
-    File {
         path: "vendor/inter-latin-wght-normal.woff2",
         kind: WOFF2,
         bytes: include_bytes!("web/static/vendor/inter-latin-wght-normal.woff2"),
@@ -300,10 +155,11 @@ const FILES: &[File] = &[
     },
 ];
 
-/// The files under `/static/vendor/mermaid/`, which build.rs gzips from
-/// `web/static/vendor/mermaid/` (see its README): each file's bytes are
-/// gzip's. The page loads them only to draw a diagram.
-const GZIPPED: &[File] = include!(concat!(env!("OUT_DIR"), "/mermaid.rs"));
+/// The other files under `/static/`, which build.rs gzips: the stylesheet,
+/// the SPA's modules, stripped of their types from `web/static/*.ts`, and
+/// the vendored libraries (see their README). Each file's bytes are gzip's.
+/// The page loads mermaid's only to draw a diagram.
+const GZIPPED: &[File] = include!(concat!(env!("OUT_DIR"), "/gzipped.rs"));
 
 /// Each file's `ETag`: a hash of its bytes, in quotes, gzipped or not as
 /// they are in the binary, for the files then the gzipped files. The last
@@ -529,6 +385,21 @@ mod tests {
         gunzip(file.bytes).unwrap()
     }
 
+    /// Where the vendored mermaid's files are.
+    const MERMAID: &str = "vendor/mermaid/";
+
+    /// The page's scripts but for mermaid's: its own and the small libraries.
+    fn scripts() -> impl Iterator<Item = &'static File> {
+        GZIPPED
+            .iter()
+            .filter(|file| file.kind == JS && !file.path.starts_with(MERMAID))
+    }
+
+    /// The text of the file at `path` as written.
+    fn source(path: &str) -> String {
+        String::from_utf8(plain(path)).unwrap()
+    }
+
     #[test]
     fn base64_is_the_standard_encoding() {
         assert_eq!(base64(b""), "");
@@ -707,7 +578,7 @@ mod tests {
             assert_eq!(hex(&plain(path)), sha256, "{path}");
             assert!(readme.contains(sha256), "the README does not record {path}");
         }
-        for gz in GZIPPED {
+        for gz in GZIPPED.iter().filter(|gz| gz.path.starts_with("vendor/")) {
             assert!(
                 files.iter().any(|(path, _)| *path == gz.path),
                 "{} is not recorded",
@@ -721,8 +592,8 @@ mod tests {
     /// imports when it is drawn (vendor/README.md).
     #[test]
     fn every_file_mermaid_imports_is_served() {
-        for gz in GZIPPED {
-            let source = String::from_utf8(plain(gz.path)).unwrap();
+        for gz in GZIPPED.iter().filter(|gz| gz.path.starts_with(MERMAID)) {
+            let source = source(gz.path);
             let dir = &gz.path[..gz.path.rfind('/').unwrap()];
             for part in source
                 .split("from\"")
@@ -791,6 +662,64 @@ mod tests {
         }
     }
 
+    /// Every file under `/static/` reaches a browser as it was written: the
+    /// same bytes whether the request takes gzip or not, each form under a
+    /// tag of its own that gets a 304 for that form alone. A script of the
+    /// page's own is as build.rs stripped it, and any other file as it is
+    /// in the tree.
+    #[test]
+    fn every_file_is_served_as_written_with_gzip_and_without() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let get = |path: &str, accept: &'static str, have: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ACCEPT_ENCODING, HeaderValue::from_static(accept));
+            headers.insert(header::IF_NONE_MATCH, HeaderValue::from_str(have).unwrap());
+            let (head, body) = runtime
+                .block_on(static_file(headers, Ok(Path(path.to_owned()))))
+                .into_parts();
+            let body = runtime
+                .block_on(axum::body::to_bytes(body, usize::MAX))
+                .unwrap();
+            (head, body)
+        };
+        let tree = concat!(env!("CARGO_MANIFEST_DIR"), "/src/commands/serve/web/static");
+        let stripped = concat!(env!("OUT_DIR"), "/static");
+        for file in FILES.iter().chain(GZIPPED) {
+            let path = file.path;
+            let own = file.kind == JS && !path.starts_with("vendor/");
+            let dir = if own { stripped } else { tree };
+            let written = std::fs::read(format!("{dir}/{path}")).unwrap();
+            let gzips = GZIPPED.iter().any(|gz| gz.path == path);
+            let mut tags = Vec::new();
+            for accept in ["gzip", "identity"] {
+                let (head, body) = get(path, accept, "\"\"");
+                assert_eq!(head.status, StatusCode::OK, "{path} {accept}");
+                assert_eq!(head.headers[header::CONTENT_TYPE], file.kind, "{path}");
+                assert_eq!(head.headers[header::CACHE_CONTROL], "no-cache", "{path}");
+                let encoded = head.headers.contains_key(header::CONTENT_ENCODING);
+                assert_eq!(encoded, gzips && accept == "gzip", "{path} {accept}");
+                let bytes = if encoded {
+                    gunzip(&body).unwrap()
+                } else {
+                    body.to_vec()
+                };
+                assert!(bytes == written, "{path} {accept} is not as written");
+                tags.push(head.headers[header::ETAG].to_str().unwrap().to_owned());
+            }
+            assert_eq!(tags[0] != tags[1], gzips, "{path}: {tags:?}");
+            for (accept, tag) in ["gzip", "identity"].into_iter().zip(&tags) {
+                for have in &tags {
+                    let (head, body) = get(path, accept, have);
+                    let fresh = have == tag;
+                    assert_eq!(head.status == StatusCode::NOT_MODIFIED, fresh, "{path}");
+                    assert_eq!(body.is_empty(), fresh, "{path} {accept} {have}");
+                }
+            }
+        }
+    }
+
     /// The types for tsc are the vendored releases: package.json pins each
     /// library at the version the vendor README records, so the page is
     /// checked against the code it runs.
@@ -826,14 +755,15 @@ mod tests {
         use oxc_parser::Parser;
         use oxc_span::SourceType;
 
-        for file in FILES.iter().filter(|file| file.kind == JS) {
+        for file in scripts() {
             let kind = if file.path == "theme.js" {
                 SourceType::script()
             } else {
                 SourceType::mjs()
             };
+            let source = source(file.path);
             let allocator = Allocator::default();
-            let parsed = Parser::new(&allocator, text(file.bytes), kind).parse();
+            let parsed = Parser::new(&allocator, &source, kind).parse();
             assert!(
                 parsed.diagnostics.is_empty(),
                 "{}: {:?}",
@@ -857,9 +787,8 @@ mod tests {
                 written += 1;
             }
         }
-        let own = FILES
-            .iter()
-            .filter(|file| file.kind == JS && !file.path.starts_with("vendor/"))
+        let own = scripts()
+            .filter(|file| !file.path.starts_with("vendor/"))
             .count();
         assert_eq!(written, own, "a module served has no .ts");
     }
@@ -908,8 +837,8 @@ mod tests {
         for target in imports.values() {
             served(target.as_str().unwrap().strip_prefix("/static/").unwrap());
         }
-        for file in FILES.iter().filter(|file| file.kind == JS) {
-            let source = text(file.bytes);
+        for file in scripts() {
+            let source = source(file.path);
             // Each `from` of an import, as minified code writes it too
             // (`from"preact"`); not one that is a string's own text, such as
             // a property named "from", which a quote comes right before.
@@ -957,7 +886,7 @@ mod tests {
             .find(r#"<link rel="stylesheet" href="/static/style.css">"#)
             .expect("the stylesheet");
         assert!(script < sheet, "theme.js loads after the stylesheet");
-        let theme = text(served("theme.js").bytes);
+        let theme = &source("theme.js");
         // The first value of each option is its default, which the options
         // dialog marks as chosen when nothing is stored.
         for want in [
@@ -982,7 +911,7 @@ mod tests {
     /// grow, and one column on a narrow window (IN-01, IN-03).
     #[test]
     fn the_stylesheet_keeps_its_rules() {
-        let css = text(served("style.css").bytes);
+        let css = &source("style.css");
         for want in [
             "header.top { view-transition-name: masthead; }",
             "::view-transition-group(masthead) { animation: none; }",
@@ -1015,7 +944,7 @@ mod tests {
         }
         // The caps of the boxes held in view take off their --lift, which
         // case.js keeps on them as the case scrolls.
-        let case = text(served("case.js").bytes);
+        let case = &source("case.js");
         for want in [
             r##"const HELD = "#case > .props, .case-main > .answer";"##,
             r#"box.style.setProperty("--lift", "#,
@@ -1064,7 +993,7 @@ mod tests {
     /// glyphs of kinds (kinds.js) draws one for every kind.
     #[test]
     fn the_stylesheet_names_only_files_served() {
-        let css = text(served("style.css").bytes);
+        let css = &source("style.css");
         let mut named = Vec::new();
         for (at, _) in css.match_indices("url(") {
             let rest = &css[at + 4..];
@@ -1133,7 +1062,7 @@ mod tests {
     /// root size does not move.
     #[test]
     fn the_stylesheet_scales_with_the_text_size() {
-        let css = text(served("style.css").bytes);
+        let css = &source("style.css");
         for want in [
             r#":root[data-size="small"] { font-size: 87.5%; }"#,
             r#":root[data-size="large"] { font-size: 125%; }"#,
@@ -1192,7 +1121,7 @@ mod tests {
         ];
         let dir = tempfile::tempdir().unwrap();
         let module = dir.path().join("ids.mjs");
-        std::fs::write(&module, served("ids.js").bytes).unwrap();
+        std::fs::write(&module, plain("ids.js")).unwrap();
         let script = format!(
             "import {{ slug, idOf, page }} from {:?};\nconst titles = {};\n\
              console.log(JSON.stringify({{ slugs: titles.map(slug), ids: [idOf('UkLWZ'), idOf('UkLWZ-pin-bun'), idOf('UkLWZ-a-b')], page: page({{ id: 'UkLWZ', title: 'Pin bun?' }}) }}));",
@@ -1227,7 +1156,7 @@ mod tests {
     /// (IN-09). The keys themselves run in a browser.
     #[test]
     fn the_keys_find_what_the_page_draws() {
-        let keys = text(served("keys.js").bytes);
+        let keys = &source("keys.js");
         for want in [
             r#"document.querySelector('#case form.respond[data-write="answer"]')"#,
             "return form && form.getClientRects().length ? form : null;",
@@ -1237,7 +1166,7 @@ mod tests {
         ] {
             assert!(keys.contains(want), "keys.js lacks {want}");
         }
-        let case = text(served("case.js").bytes);
+        let case = &source("case.js");
         for want in [
             r#"<div id="case">"#,
             r#"<form class="respond" data-write="answer""#,
@@ -1246,12 +1175,12 @@ mod tests {
         ] {
             assert!(case.contains(want), "case.js lacks {want}");
         }
-        let lists = text(served("lists.js").bytes);
+        let lists = &source("lists.js");
         assert!(
             lists.contains(r#"<div id="inbox">"#) && lists.contains(r#"["card", "#),
             "lists.js"
         );
-        assert!(text(served("options.js").bytes).contains(r#"<dialog id="keys-dialog""#));
+        assert!(source("options.js").contains(r#"<dialog id="keys-dialog""#));
     }
 
     /// The options dialog is two columns, appearance then behaviour, when it
@@ -1260,7 +1189,7 @@ mod tests {
     /// groups are served in the order drawn, so tabbing follows it.
     #[test]
     fn the_options_dialog_is_in_columns_capped_to_the_window() {
-        let options = text(served("options.js").bytes);
+        let options = &source("options.js");
         let mut at = 0;
         for want in [
             r#"heading: "appearance""#,
@@ -1283,7 +1212,7 @@ mod tests {
             r#"</div>
   <div class="actions">"#
         ));
-        let css = text(served("style.css").bytes);
+        let css = &source("style.css");
         for want in [
             "max-height: calc(100dvh - 2rem);",
             "container: options / inline-size;",
@@ -1320,7 +1249,7 @@ mod tests {
         ];
         let dir = tempfile::tempdir().unwrap();
         let module = dir.path().join("links.mjs");
-        std::fs::write(&module, served("links.js").bytes).unwrap();
+        std::fs::write(&module, plain("links.js")).unwrap();
         let hrefs: Vec<&str> = cases.iter().map(|(href, _)| *href).collect();
         let script = format!(
             "import {{ link }} from {:?};\nconst hrefs = {};\n\
@@ -1362,7 +1291,7 @@ mod tests {
             "vendor/htm.module.js",
         ] {
             // Node has no import map: the libraries are named by their path.
-            let js = text(served(path).bytes)
+            let js = source(path)
                 .replace(r#"from "preact""#, r#"from "./vendor/preact.module.js""#)
                 .replace(r#"from "htm""#, r#"from "./vendor/htm.module.js""#);
             let to = dir.path().join(path);
@@ -1482,7 +1411,7 @@ mod tests {
     /// a link where the browser would follow it (IN-02).
     #[test]
     fn the_page_follows_the_store_and_keeps_markdown_safe() {
-        let app = text(served("app.js").bytes);
+        let app = &source("app.js");
         for want in [
             "new EventSource(`/v1/changes${after}`)",
             r#"new BroadcastChannel("cases-store")"#,
@@ -1495,7 +1424,7 @@ mod tests {
         ] {
             assert!(app.contains(want), "app.js lacks {want}");
         }
-        let options = text(served("options.js").bytes);
+        let options = &source("options.js");
         for want in [
             "const POLL = 5000;",
             "api.notifications(",
@@ -1503,7 +1432,7 @@ mod tests {
         ] {
             assert!(options.contains(want), "options.js lacks {want}");
         }
-        let markdown = text(served("markdown.js").bytes);
+        let markdown = &source("markdown.js");
         for want in [
             "html() {\n      return \"\";",
             r#"if (token.type === "text") token.escaped = false;"#,
@@ -1529,7 +1458,7 @@ mod tests {
             format!("\"{:016x}\"", instance::fnv1a(PAGE.as_slice()))
         );
         assert_ne!(PAGE_TAG.as_str(), TAGS[FILES.len() + GZIPPED.len()]);
-        let app = text(served("app.js").bytes);
+        let app = &source("app.js");
         assert!(app.contains(r#"document.querySelector('meta[name="cases-build"]')"#));
     }
 

@@ -103,12 +103,13 @@ changes with each release), and replace the directory whole. A test checks
 that every file one imports as it loads is served.
 
 The files in `mermaid/` are committed as they are in the tarball, and the
-table's hashes are theirs. build.rs gzips them into the binary, and serve
-sends them gzipped, with `Content-Encoding: gzip`, to a request that takes
-gzip, as every browser's does; it unzips them for one that does not. The
-test checks each file as it unzips. mermaid's licence, MIT, is the
-`LICENSE` from its tarball, beside it as `mermaid.LICENSE.txt`. The
-minified build bundles code from its dependencies, under their own
+table's hashes are theirs. build.rs gzips them and the other libraries
+into the binary, and serve sends them gzipped, with `Content-Encoding:
+gzip`, to a request that takes gzip, as every browser's does; it unzips
+them for one that does not. The test checks each file as it unzips.
+
+mermaid's licence, MIT, is the `LICENSE` from its tarball, beside it as
+`mermaid.LICENSE.txt`. The minified build bundles code from its dependencies, under their own
 licences: most are MIT, d3 is ISC, DOMPurify is MPL-2.0 or Apache-2.0, and
 chevrotain is Apache-2.0 (elkjs, EPL-2.0, is in the elk file, which is
 left out). The files keep only the banners esbuild keeps, such as
