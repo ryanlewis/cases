@@ -927,17 +927,17 @@ fn a_write_waiting_its_turn_is_made_and_logged_when_its_page_goes_away() {
     drop(gone);
     std::thread::sleep(Duration::from_millis(200));
     held.rollback().unwrap();
+    // The line comes after the write is in the store, and a stop between the
+    // two loses it.
+    let line = format!("POST /v1/cases/{second}/answer 200 ");
     let deadline = Instant::now() + Duration::from_secs(8);
-    while env.revision(&second) == 1 && Instant::now() < deadline {
+    while !serve.stderr().contains(&line) && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(50));
     }
     drop(waiting);
     assert_eq!(env.case(&second).state().as_str(), "answered");
     let log = serve.stop().stderr;
-    assert!(
-        log.contains(&format!("POST /v1/cases/{second}/answer 200 ")),
-        "{log}"
-    );
+    assert!(log.contains(&line), "{log}");
 }
 
 /// A write that is made is a 200 with the case, even when the actors cannot
