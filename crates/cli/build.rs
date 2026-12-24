@@ -116,9 +116,11 @@ fn gzip(out: &Path, names: &[String]) -> Result<(), String> {
     let mut list = String::from("&[\n");
     for (path, file) in files {
         let Some(kind) = kind(&file) else { continue };
+        // An address has `/` whatever the host puts between folders.
         let path = path
             .to_str()
-            .ok_or_else(|| format!("{} is not UTF-8", file.display()))?;
+            .ok_or_else(|| format!("{} is not UTF-8", file.display()))?
+            .replace(std::path::MAIN_SEPARATOR, "/");
         let bytes = fs::read(&file).map_err(|error| format!("{}: {error}", file.display()))?;
         let mut gz = GzEncoder::new(Vec::new(), Compression::best());
         gz.write_all(&bytes).map_err(|error| error.to_string())?;
