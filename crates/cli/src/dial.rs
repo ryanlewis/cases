@@ -1790,10 +1790,13 @@ mod tests {
         let (answer, mut out) = io::pipe().unwrap();
         let mut answer = io::BufReader::new(answer);
         let start = Instant::now();
+        let store = &db;
         thread::scope(|scope| {
-            let serving = scope.spawn(|| {
+            // It has the pipe's one write end, so that the read below ends
+            // if it does before it answers.
+            let serving = scope.spawn(move || {
                 serve(
-                    &db,
+                    store,
                     lease,
                     &mut sent("lock", releases, false).as_bytes(),
                     &mut out,

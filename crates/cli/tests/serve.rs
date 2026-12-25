@@ -1168,8 +1168,9 @@ fn a_stop_waits_for_the_briefing_pass_under_way() {
 /// Waits until a write by `serve` is held on the store's lock: a read of
 /// the store then queues behind it, and takes no answer. Reads made before
 /// the write begins are answered, and made again. A busy machine is slow to
-/// answer any read, so one counts as held only once serve has answered 20
-/// requests sent after it that need no store, and 300 ms have passed.
+/// answer any read, so one counts as held only once serve has answered
+/// five requests sent after it that need no store, and 300 ms have passed.
+/// No more than five, as the write waits only 5 s for the lock.
 fn store_held(serve: &common::serve::Serve) {
     let addr = &serve.addr;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -1181,26 +1182,27 @@ fn store_held(serve: &common::serve::Serve) {
         )
         .unwrap();
         let sent = Instant::now();
-        for _ in 0..20 {
+        for _ in 0..5 {
             assert_eq!(serve.get("/v1").status, 200);
         }
         let left = Duration::from_millis(300).saturating_sub(sent.elapsed());
         stream
             .set_read_timeout(Some(left.max(Duration::from_millis(1))))
             .unwrap();
-        let mut text = Vec::new();
-        match std::io::Read::read_to_end(&mut stream, &mut text) {
+        match stream.peek(&mut [0]) {
             Err(error)
-                if text.is_empty()
-                    && matches!(
-                        error.kind(),
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                    ) =>
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
             {
                 return;
             }
-            read => assert!(read.is_ok(), "{read:?}"),
+            begun => assert!(begun.is_ok(), "{begun:?}"),
         }
+        // Answered: the rest of it may still be on its way.
+        stream.set_read_timeout(Some(common::serve::WAIT)).unwrap();
+        std::io::Read::read_to_end(&mut stream, &mut Vec::new()).unwrap();
         assert!(Instant::now() < deadline, "no write held the store");
         std::thread::sleep(Duration::from_millis(10));
     }
