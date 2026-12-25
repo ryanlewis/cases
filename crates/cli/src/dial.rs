@@ -748,10 +748,18 @@ fn refused(error: &StoreError<DbError>) -> Answer {
     }
 }
 
+/// The number `text` gives, when it is digits alone: `u64::from_str` would
+/// take a `+` before them.
+fn number(text: &str) -> Option<u64> {
+    if !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// The case key in a path.
 fn key(text: &str) -> Result<Key, Answer> {
-    text.parse::<u64>()
-        .ok()
+    number(text)
         .and_then(Key::new)
         .ok_or_else(|| Answer::refuse(404, "request", "not a key"))
 }
@@ -1199,8 +1207,8 @@ fn changes(db: &Db, request: &Request) -> Answer {
     };
     let secs = match request.query("timeout") {
         None => HOLD_DEFAULT,
-        Some(text) => match text.parse::<u64>() {
-            Ok(secs) if secs <= HOLD_LIMIT => secs,
+        Some(text) => match number(text) {
+            Some(secs) if secs <= HOLD_LIMIT => secs,
             _ => return Answer::refuse(400, "request", "the timeout is not one"),
         },
     };
@@ -1568,6 +1576,17 @@ mod tests {
             "/v1/stores/{DIAL_STORE}/store/changes?after=1&timeout=301"
         ));
         assert_eq!((bad.status, category(&bad)), (400, json!("request")));
+        // A timeout is digits alone.
+        for signed in ["+300", "%2B300", "-1", ""] {
+            let bad = get(&format!(
+                "/v1/stores/{DIAL_STORE}/store/changes?after=1&timeout={signed}"
+            ));
+            assert_eq!(
+                bad,
+                Answer::refuse(400, "request", "the timeout is not one"),
+                "{signed:?}"
+            );
+        }
         let at_once = get(&format!(
             "/v1/stores/{DIAL_STORE}/store/changes?after=1&timeout=300"
         ));
@@ -2121,6 +2140,9 @@ mod tests {
         );
         let not_a_key = ask(&db, "GET", "cases/x", None, pipe);
         assert_eq!(not_a_key, Answer::refuse(404, "request", "not a key"));
+        // A key is digits alone: with a sign it names no case.
+        let signed = ask(&db, "GET", &format!("cases/+{key}"), None, pipe);
+        assert_eq!(signed, Answer::refuse(404, "request", "not a key"));
         // A path under cases that is none of its routes is no route.
         for (method, route) in [("PUT", "cases"), ("POST", &format!("cases/{key}/x"))] {
             let answer = ask(&db, method, route, Some("{}"), pipe);
