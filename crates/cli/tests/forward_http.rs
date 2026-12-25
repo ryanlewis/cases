@@ -287,6 +287,25 @@ fn a_proxied_command_with_no_token_and_no_login_is_refused_and_says_why() {
     assert!(!h.far.store.exists());
 }
 
+/// A token file that cannot be read is named by where it was given, so that
+/// it is put right there. Nothing is sent without it.
+#[test]
+fn a_token_file_that_cannot_be_read_is_named_by_where_it_was_given() {
+    let mut near = Env::new();
+    near.set("CASES_FORWARD", "http://127.0.0.1:1");
+    let missing = near.path("no-token");
+    near.config(&format!("forward-token-file = \"{}\"\n", missing.display()));
+    let refused = |near: &Env, key: &str| {
+        let out = near.run(["list"]);
+        assert_eq!(out.code, 1, "{out:?}");
+        let said = format!("Error: {key}: cannot read {}: ", missing.display());
+        assert!(out.stderr.starts_with(&said), "{out:?}");
+    };
+    refused(&near, "the config file's forward-token-file");
+    near.set("CASES_FORWARD_TOKEN_FILE", missing.to_str().unwrap());
+    refused(&near, "CASES_FORWARD_TOKEN_FILE");
+}
+
 /// Each check of a store route, by hand: one straight to loopback is let
 /// in; one through the proxy needs a good token or a listed login; funnel
 /// and a browser are refused whatever they carry.
