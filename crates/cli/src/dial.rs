@@ -1788,6 +1788,7 @@ mod tests {
         // Its connection ends with no release, as one that dies does: the
         // locks are kept until the lease runs out, and then let go.
         let (answer, mut out) = io::pipe().unwrap();
+        let mut answer = io::BufReader::new(answer);
         let start = Instant::now();
         thread::scope(|scope| {
             let serving = scope.spawn(|| {
@@ -1802,7 +1803,7 @@ mod tests {
             });
             // Answered, it has the locks.
             let mut line = String::new();
-            io::BufReader::new(answer).read_line(&mut line).unwrap();
+            answer.read_line(&mut line).unwrap();
             assert_eq!(line, "HTTP/1.1 200 OK\r\n");
             let second = Locks::new(lease);
             let refused = lock_with(&db, plain, &second);

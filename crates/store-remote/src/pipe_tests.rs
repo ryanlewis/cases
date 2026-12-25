@@ -1047,10 +1047,12 @@ fn a_hold_that_may_have_lapsed_is_let_go_without_waiting() {
     // The lock is answered 1.8 s into its lease of 3 s, so its first renewal
     // is sent at once, and is not answered: the hold lapses, at 2 s, 0.8 s
     // before that renewal gives up.
+    let mut limits = quick();
+    limits.request = LONG;
     let (_dir, store) = over(
         LEASING,
         &[("THEN", "silent"), ("LEASE", "3000"), ("DELAY", "1.8")],
-        quick(),
+        limits,
     );
     let hold = store.hold(&[("worker", "lead")]).unwrap();
     assert_eq!(lapses(&hold), "it was not renewed in time");
