@@ -2404,6 +2404,187 @@ mod tests {
         assert!(listening.later.borrow().is_empty());
     }
 
+    /// A pickup counts as this wait's session's by its `--by` or by any of
+    /// its workers, and by no other name.
+    #[test]
+    fn a_pickup_by_the_wait_s_name_or_its_worker_s_is_its_session_s() {
+        let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "lead"]);
+        let listening = Listening::of(&args, None).unwrap();
+        for (by, its_own) in [("lead", true), ("w9", true), ("", true), ("w8", false)] {
+            let mut case = message_to_w9();
+            write(&mut case, Author::Agent, &pickup_by(by));
+            assert_eq!(listening.took(&case), its_own, "{by:?}");
+        }
+    }
+
+    /// A withdraw of a message this wait's session took is told once: not
+    /// again to a wait whose `--since` is past it.
+    #[test]
+    fn a_withdraw_before_since_is_not_told_again() {
+        with_steady(|asked| {
+            let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
+            let listening = Listening::of(&args, None).unwrap();
+            let key = Key::new(1).unwrap();
+            let mut case = message_to_w9();
+            write(&mut case, Author::Agent, &pickup_by("w9"));
+            let withdraw = Record::Withdraw(Withdraw::default());
+            write(&mut case, Author::Human, &withdraw);
+            // There at the wait's first read, so only `--since` can make it
+            // new.
+            let mut first = First::default();
+            let id = (key, case.opened_at());
+            first.events = case.events().iter().map(|event| (id, event.seq)).collect();
+            let told = |since: i64| {
+                let since = Some(at(since));
+                listening
+                    .message(asked.ctx, &first, since, key, &case, &mut HashSet::new())
+                    .is_some()
+            };
+            assert!(told(1_790_000_099));
+            assert!(!told(1_790_000_100));
+            assert!(!told(1_790_000_101));
+        });
+    }
+
+    /// A message an agent has picked up is not the human's turn, though its
+    /// last event is the agent's.
+    #[test]
+    fn a_message_picked_up_is_not_the_human_s_turn() {
+        let mut case = message_to_w9();
+        write(&mut case, Author::Agent, &pickup_by("w9"));
+        assert!(human_turn(&case).is_none());
+    }
+
+    /// The message of [`message_to_w9`] in the store `db`, made with it: its
+    /// key, and the case as sent.
+    fn sent_to_w9(db: &AnyStore) -> (Key, Case) {
+        let open = cases_core::Append::new(Author::Human, &message_to_w9().events()[0].record);
+        db.create(&open, &Writer::new(Some("Ryan"))).unwrap()
+    }
+
+    /// Stores `record` on the case `key` in `db`, by `author` as `name`.
+    fn store(db: &AnyStore, key: Key, author: Author, name: &str, record: &Record) {
+        let append = cases_core::Append::new(author, record);
+        db.append(&key, &append, &Writer::new(Some(name)), None)
+            .unwrap();
+    }
+
+    /// A take refused because the message moved on, when an earlier pickup
+    /// of it had no answer, reads what came first: that pickup is given as
+    /// taken, so that the message is printed; another session's is not; and
+    /// one by this wait's name with more after it is left to be named as the
+    /// wait ends (AG-16).
+    #[test]
+    fn a_take_refused_after_an_unknown_pickup_says_whose_the_message_is() {
+        let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
+        // Takes the message as it was read, sent, once `came` is stored.
+        let retake = |came: &[(Author, &str, Record)]| {
+            let listening = Listening::of(&args, None).unwrap();
+            let mut turn = None;
+            let mut may_land = false;
+            with_steady(|asked| {
+                let (key, sent) = sent_to_w9(&asked.ctx.store);
+                let unknown = (sent.revision(), "no answer".to_owned());
+                listening.retrying.borrow_mut().insert(key, unknown);
+                for (author, name, record) in came {
+                    store(&asked.ctx.store, key, *author, name, record);
+                }
+                let taken = listening.take(asked.ctx, key, &sent, &mut HashSet::new());
+                turn = taken.unwrap();
+                may_land = listening.is_retrying(key);
+                assert!(!listening.is_unknown(key));
+            });
+            listening.retrying.borrow_mut().clear();
+            (turn, may_land)
+        };
+        let withdraw = || Record::Withdraw(Withdraw::default());
+
+        let (turn, may_land) = retake(&[(Author::Agent, "w9", pickup_by("w9"))]);
+        let turn = turn.unwrap();
+        assert!(turn.taken && turn.fresh);
+        assert_eq!(turn.case.state(), State::PickedUp);
+        assert!(!may_land);
+
+        let (turn, may_land) = retake(&[(Author::Agent, "w8", pickup_by("w8"))]);
+        assert!(turn.is_none() && !may_land);
+
+        let (turn, may_land) = retake(&[
+            (Author::Agent, "w9", pickup_by("w9")),
+            (Author::Human, "Ryan", withdraw()),
+        ]);
+        assert!(turn.is_none() && may_land);
+    }
+
+    /// A take the store fails is a failure, and not a message another
+    /// session took: a wait that can take nothing by its timeout then ends
+    /// with why.
+    #[test]
+    fn a_take_the_store_fails_is_a_failure() {
+        with_steady(|asked| {
+            let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
+            let listening = Listening::of(&args, None).unwrap();
+            let key = Key::new(1).unwrap();
+            let taken = listening.take(asked.ctx, key, &message_to_w9(), &mut HashSet::new());
+            assert_eq!(taken.map(|_| ()).unwrap_err().status(), Status::Failure);
+            assert!(!listening.is_unknown(key));
+        });
+    }
+
+    /// At its timeout a wait ends with exit 2, which says that nothing came,
+    /// unless a pickup had no answer: a message may be picked up then, so it
+    /// ends with that failure, exit 1.
+    #[test]
+    fn a_timeout_with_a_pickup_of_unknown_outcome_is_that_failure() {
+        with_steady(|asked| {
+            let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
+            let listening = Listening::of(&args, None).unwrap();
+            let late = Asked {
+                deadline: deadline(Duration::from_nanos(1)),
+                ..*asked
+            };
+            let end = || {
+                let timeout = timed_out(&args);
+                late.give_up(
+                    timeout,
+                    Vec::new(),
+                    &[],
+                    Some(&listening),
+                    &mut HashSet::new(),
+                )
+                .map(|_| ())
+                .unwrap_err()
+            };
+            assert_eq!(end().status(), Status::Timeout);
+            let unknown = (1, "no answer".to_owned());
+            let key = Key::new(1).unwrap();
+            listening.unknown.borrow_mut().insert(key, unknown);
+            let error = end();
+            assert_eq!(error.status(), Status::Failure);
+            assert_eq!(error.to_string(), "no answer");
+            listening.unknown.borrow_mut().clear();
+        });
+    }
+
+    /// A wait that is collecting keeps the messages its last read found, to
+    /// take should the store fail before it prints. When a read finds
+    /// nothing any more, it has nothing and collects no longer.
+    #[test]
+    fn a_collecting_wait_keeps_what_its_last_read_found() {
+        let key = Key::new(1).unwrap();
+        let case = message_to_w9();
+        let mut gathered = Gathered {
+            collecting: Some(Collecting::new(Instant::now())),
+            ..Gathered::default()
+        };
+        gathered.note(true, holding(vec![(key, &case)]));
+        assert!(gathered.collecting.is_some());
+        let held: Vec<Key> = gathered.held.iter().map(|(key, _)| *key).collect();
+        assert_eq!(held, [key]);
+
+        gathered.note(false, holding(Vec::new()));
+        assert!(gathered.collecting.is_none() && gathered.held.is_empty());
+    }
+
     /// A failure of a forwarded store.
     fn forwarded(error: cases_store_remote::Error) -> Failure {
         Failure::Forward {
