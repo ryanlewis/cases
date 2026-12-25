@@ -1662,7 +1662,8 @@ mod tests {
             &Writer::new(None),
         )
         .unwrap();
-        let leases = Leases::new(Duration::from_millis(300));
+        let lease = Duration::from_millis(1_500);
+        let leases = Leases::new(lease);
         let deploy =
             r#"{"locks": [{"on": "label", "text": "deploy"}], "lease": true, "release": true}"#;
         // Only on a lease the wait lets go itself: no connection holds them.
@@ -1673,9 +1674,10 @@ mod tests {
             let refused = post_http(&db, "lock", body, &leases);
             assert_eq!(refused.status, 400, "{body}: {refused:?}");
         }
+        let start = Instant::now();
         let taken = post_http(&db, "lock", deploy, &leases);
         assert_eq!(taken.status, 200, "{taken:?}");
-        assert_eq!(taken.body["lease_ms"], 300);
+        assert_eq!(taken.body["lease_ms"], 1_500);
         let id = taken.body["hold"].as_str().unwrap().to_owned();
         assert_eq!(id.len(), 32);
         assert!(id.bytes().all(|b| b.is_ascii_hexdigit()));
@@ -1683,10 +1685,10 @@ mod tests {
         let second = post_http(&db, "lock", deploy, &leases);
         assert_eq!((second.status, refusal(&second)), (409, json!("held")));
         // Renewed by its id, it outlives the lease.
-        for _ in 0..4 {
-            thread::sleep(Duration::from_millis(100));
+        while start.elapsed() < lease * 4 / 3 {
+            thread::sleep(Duration::from_millis(50));
             let renewed = post_http(&db, &format!("lock/{id}/renew"), "", &leases);
-            assert_eq!(renewed, Answer::ok(json!({"lease_ms": 300})));
+            assert_eq!(renewed, Answer::ok(json!({"lease_ms": 1_500})));
         }
         // The connection's routes are not there over HTTP.
         let renew = post_http(&db, "lock/renew", "", &leases);
@@ -1701,6 +1703,7 @@ mod tests {
         let gone = post_http(&db, &format!("lock/{id}/renew"), "", &leases);
         assert_eq!((gone.status, refusal(&gone)), (409, json!("lapsed")));
         // One left alone lapses once its lease runs out, and is let go.
+        let leases = Leases::new(Duration::from_millis(300));
         let until = Instant::now() + Duration::from_secs(2);
         let id = loop {
             let taken = post_http(&db, "lock", deploy, &leases);
@@ -1710,10 +1713,13 @@ mod tests {
             assert!(Instant::now() < until, "{taken:?}");
             thread::sleep(Duration::from_millis(10));
         };
-        thread::sleep(Duration::from_millis(600));
+        let until = Instant::now() + Duration::from_secs(5);
+        while !leases.held().is_empty() {
+            assert!(Instant::now() < until, "the lease never ran out");
+            thread::sleep(Duration::from_millis(10));
+        }
         let lapsed = post_http(&db, &format!("lock/{id}/renew"), "", &leases);
         assert_eq!((lapsed.status, refusal(&lapsed)), (409, json!("lapsed")));
-        assert!(leases.held().is_empty());
         let until = Instant::now() + Duration::from_secs(2);
         loop {
             let taken = post_http(&db, "lock", deploy, &leases);
@@ -1797,15 +1803,19 @@ mod tests {
             r#"{"locks": [{"on": "worker", "text": "lead"}], "lease": true, "release": true}"#;
         let leased = r#"{"locks": [{"on": "worker", "text": "lead"}], "lease": true}"#;
         let plain = r#"{"locks": [{"on": "worker", "text": "lead"}]}"#;
-        let lease = Duration::from_millis(600);
+        let lease = Duration::from_secs(2);
         // Its connection ends with no release, as one that dies does: the
         // locks are kept until the lease runs out, and then let go.
+        let (answer, mut out) = io::pipe().unwrap();
+        let mut answer = io::BufReader::new(answer);
         let start = Instant::now();
+        let store = &db;
         thread::scope(|scope| {
-            let serving = scope.spawn(|| {
-                let mut out = Vec::new();
+            // It has the pipe's one write end, so that the read below ends
+            // if it does before it answers.
+            let serving = scope.spawn(move || {
                 serve(
-                    &db,
+                    store,
                     lease,
                     &mut sent("lock", releases, false).as_bytes(),
                     &mut out,
@@ -1813,7 +1823,10 @@ mod tests {
                 .unwrap();
                 Instant::now()
             });
-            thread::sleep(Duration::from_millis(200));
+            // Answered, it has the locks.
+            let mut line = String::new();
+            answer.read_line(&mut line).unwrap();
+            assert_eq!(line, "HTTP/1.1 200 OK\r\n");
             let second = Locks::new(lease);
             let refused = lock_with(&db, plain, &second);
             assert_eq!(
@@ -1866,7 +1879,7 @@ mod tests {
         std::fs::write(&path, "").unwrap();
         let db = Db::new(&path);
         let deploy = r#"{"locks": [{"on": "label", "text": "deploy"}], "lease": true}"#;
-        let lease = Duration::from_millis(300);
+        let lease = Duration::from_millis(1_500);
         let first = Locks::new(lease);
         let second = Locks::new(lease);
         thread::scope(|scope| {
@@ -1875,24 +1888,27 @@ mod tests {
             let _ending = (Ending(&first), Ending(&second));
             scope.spawn(|| first.watch());
             scope.spawn(|| second.watch());
+            let until = Instant::now() + lease * 4 / 3;
             assert_eq!(
                 lock_with(&db, deploy, &first),
-                Answer::ok(json!({"lease_ms": 300}))
+                Answer::ok(json!({"lease_ms": 1_500}))
             );
-            // Renewed, for three leases' time, they are kept.
-            let until = Instant::now() + lease * 3;
+            // Renewed, for longer than the lease, they are kept.
             while Instant::now() < until {
-                thread::sleep(lease / 3);
+                thread::sleep(Duration::from_millis(50));
                 assert_eq!(
                     post(&db, "lock/renew", "{}", &first),
-                    Answer::ok(json!({"lease_ms": 300}))
+                    Answer::ok(json!({"lease_ms": 1_500}))
                 );
                 assert_eq!(lock_with(&db, deploy, &second).status, 409);
             }
             // Not renewed, they are let go once it runs out, though the
             // connection is open, and a renewal after is refused.
-            thread::sleep(lease * 2);
-            assert_eq!(held_count(&first), 0);
+            let until = Instant::now() + Duration::from_secs(5);
+            while held_count(&first) > 0 {
+                assert!(Instant::now() < until, "the lease never ran out");
+                thread::sleep(Duration::from_millis(10));
+            }
             let lapsed = post(&db, "lock/renew", "{}", &first);
             assert_eq!(
                 (lapsed.status, lapsed.body["error"]["category"].clone()),
@@ -1900,7 +1916,7 @@ mod tests {
             );
             assert_eq!(
                 lock_freed(&db, deploy, &second),
-                Answer::ok(json!({"lease_ms": 300}))
+                Answer::ok(json!({"lease_ms": 1_500}))
             );
         });
         // A connection with no lease has none to renew, and one that took

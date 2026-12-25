@@ -129,18 +129,26 @@ fn read_then_write(script: &str, after: impl FnOnce(&Path)) -> usize {
 /// elsewhere as it looked at the connection going back to the pool, had
 /// exited.
 fn child_exited(dir: &Path) {
-    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
-    let pid = Pid::from_raw(log_pid(dir)).expect("a pid");
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+    let pid = log_pid(dir);
     let until = Instant::now() + Duration::from_secs(5);
     loop {
-        match waitid(WaitId::Pid(pid), options) {
+        match ended(pid) {
             Ok(Some(_)) | Err(rustix::io::Errno::CHILD) => return,
             Ok(None) => assert!(Instant::now() < until, "the child {pid:?} did not exit"),
             Err(error) => panic!("waiting for the child {pid:?}: {error}"),
         }
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// How the child `pid` ended, left for the pipe to reap: `None` while it
+/// runs, and [`rustix::io::Errno::CHILD`] once it is reaped.
+fn ended(pid: i32) -> rustix::io::Result<Option<rustix::process::WaitIdStatus>> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    waitid(
+        WaitId::Pid(Pid::from_raw(pid).expect("a pid")),
+        WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
+    )
 }
 
 /// The pid in `$LOG.pid` in `dir`, which the script writes before it
@@ -443,15 +451,17 @@ fn a_read_that_was_lost_once_is_answered_by_a_new_child() {
 
 #[test]
 fn a_child_that_does_not_answer_times_out() {
+    // Each of the three has a second to start, and to log that it did. One
+    // waited for to its end would take 8 s by itself.
     let mut limits = quick();
-    limits.request = Duration::from_millis(300);
-    let (dir, store) = over("echo start >> \"$LOG\"; sleep 5", &[], limits);
+    limits.request = Duration::from_secs(1);
+    let (dir, store) = over("echo start >> \"$LOG\"; sleep 8", &[], limits);
     let start = Instant::now();
     let error = store.version().unwrap_err();
     assert!(matches!(error, Error::Transport { .. }), "{error:?}");
     assert_eq!(starts(dir.path()), 3);
     assert!(
-        start.elapsed() < Duration::from_secs(5),
+        start.elapsed() < Duration::from_secs(8),
         "{:?}",
         start.elapsed()
     );
@@ -806,7 +816,6 @@ fn logged(dir: &Path, line: &str) -> bool {
 
 #[test]
 fn a_hold_is_a_child_of_its_own_kept_until_it_is_dropped() {
-    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     let script = format!("echo $$ > \"$LOG.pid\"\n{SERVE}");
     let (dir, store) = over(&script, &[("ANSWER", "{}")], quick());
     let hold = store.hold(&[("worker", "lead"), ("id", "UkLWZ")]).unwrap();
@@ -824,15 +833,13 @@ fn a_hold_is_a_child_of_its_own_kept_until_it_is_dropped() {
     assert_eq!(hold.check(), Ok(()));
     // Its answer read, the child is kept: it runs until the drop, which
     // returns once it has ended and been reaped.
-    let pid = Pid::from_raw(log_pid(dir.path())).expect("a pid");
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
-    let ended = || waitid(WaitId::Pid(pid), options);
-    assert!(matches!(ended(), Ok(None)), "{:?}", ended());
+    let pid = log_pid(dir.path());
+    assert!(matches!(ended(pid), Ok(None)), "{:?}", ended(pid));
     drop(hold);
     assert!(
-        matches!(ended(), Err(rustix::io::Errno::CHILD)),
+        matches!(ended(pid), Err(rustix::io::Errno::CHILD)),
         "{:?}",
-        ended()
+        ended(pid)
     );
     assert_eq!(starts(dir.path()), 1);
 }
@@ -862,15 +869,18 @@ fn a_hold_with_no_lease_that_has_lapsed_stays_lapsed() {
 }
 
 /// A far side that answers its first request with a lease of `$LEASE` ms,
-/// 300 when it is not set, after `$DELAY` seconds when that is set, and
+/// 3000 when it is not set, after `$DELAY` seconds when that is set, and
 /// then, as `$THEN` says: `serve` answers each request so, `silent` never
 /// answers, `refuse` answers each with 409 `lapsed`, `exit` ends the
 /// connection, and `eof` never answers but logs `eof` once its stdin ends.
 /// After 100 requests, far more than a test needs, it answers as `refuse`
 /// does.
+///
+/// The lease is long, as a hold is good for two thirds of it and renewed at
+/// one: the third between, 1 s, is what a busy machine has to renew it in.
 const LEASING: &str = r#"echo start >> "$LOG"
 cr=$(printf '\r')
-lease="{\"lease_ms\":${LEASE:-300}}"
+lease="{\"lease_ms\":${LEASE:-3000}}"
 lapsed='{"error":{"category":"lapsed","message":"the lease ran out"}}'
 n=0
 while IFS= read -r line || [ -n "$line" ]; do
@@ -919,20 +929,22 @@ fn lapses(hold: &crate::Hold) -> String {
 #[test]
 fn a_hold_on_a_lease_renews_it_over_its_connection() {
     let (dir, store) = over(LEASING, &[("THEN", "serve")], quick());
+    let start = Instant::now();
     let hold = store.hold(&[("worker", "lead")]).unwrap();
     // Good for two thirds of the lease, and renewed a third of the way in,
-    // so it is good for a second, ten leases' time.
-    let until = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < until {
+    // so it is good still after its second renewal is sent, when it would
+    // have lapsed without the first.
+    while renewals(dir.path()) < 2 {
         let left = hold.left().unwrap().unwrap();
-        assert!(left <= Duration::from_millis(200), "{left:?}");
-        thread::sleep(Duration::from_millis(50));
+        assert!(left <= Duration::from_secs(2), "{left:?}");
+        thread::sleep(Duration::from_millis(20));
     }
-    // A third of the way in, and not sooner: about ten in the second.
-    let renewed = renewals(dir.path());
+    assert_eq!(hold.check(), Ok(()));
+    // Each a third of a lease after the last, and not sooner.
     assert!(
-        (5..=12).contains(&renewed),
-        "{renewed}: {:?}",
+        start.elapsed() >= Duration::from_secs(2),
+        "{:?}: {:?}",
+        start.elapsed(),
         log(dir.path())
     );
     // It asked for the lease. Its body, with no line's end, is logged with
@@ -1032,20 +1044,22 @@ fn a_second_release_waits_for_the_first_to_let_go() {
 
 #[test]
 fn a_hold_that_may_have_lapsed_is_let_go_without_waiting() {
-    // The lock is answered half a lease late, so its first renewal is sent
-    // at once, and is not answered: the hold lapses a third of a lease
+    // The lock is answered 1.8 s into its lease of 3 s, so its first renewal
+    // is sent at once, and is not answered: the hold lapses, at 2 s, 0.8 s
     // before that renewal gives up.
+    let mut limits = quick();
+    limits.request = LONG;
     let (_dir, store) = over(
         LEASING,
-        &[("THEN", "silent"), ("LEASE", "3000"), ("DELAY", "1.5")],
-        quick(),
+        &[("THEN", "silent"), ("LEASE", "3000"), ("DELAY", "1.8")],
+        limits,
     );
     let hold = store.hold(&[("worker", "lead")]).unwrap();
     assert_eq!(lapses(&hold), "it was not renewed in time");
     let start = Instant::now();
     drop(hold);
     assert!(
-        start.elapsed() < Duration::from_millis(250),
+        start.elapsed() < Duration::from_millis(600),
         "{:?}",
         start.elapsed()
     );
@@ -1063,21 +1077,21 @@ fn a_lease_too_short_to_keep_is_refused() {
             "{error}"
         );
     }
-    // The shortest it keeps is kept.
+    // The shortest it keeps is not refused. Whether it is good still is up
+    // to the machine: it lapses in 67 ms.
     let (_dir, store) = over(LEASING, &[("THEN", "serve"), ("LEASE", "100")], quick());
-    let hold = store.hold(&[("worker", "lead")]).unwrap();
-    assert!(hold.left().unwrap().is_some());
+    store.hold(&[("worker", "lead")]).unwrap();
 }
 
 #[test]
 fn a_hold_whose_lock_was_slow_to_answer_renews_in_time() {
-    // The lock is answered half the lease after it was sent: the first
-    // renewal is due a third of the way from when it was sent, not from
-    // its answer, or the hold would count itself lapsed before it.
-    let (dir, store) = over(LEASING, &[("THEN", "serve"), ("DELAY", "0.15")], quick());
+    // The lock is answered 1.2 s after it was sent: the first renewal is
+    // due 1 s, a third of the lease, from when it was sent, and so at once,
+    // not from its answer, or the hold would count itself lapsed, at 2 s,
+    // before it.
+    let (dir, store) = over(LEASING, &[("THEN", "serve"), ("DELAY", "1.2")], quick());
     let hold = store.hold(&[("worker", "lead")]).unwrap();
-    let until = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < until {
+    while renewals(dir.path()) < 2 {
         assert!(hold.check().is_ok(), "{:?}", log(dir.path()));
         thread::sleep(Duration::from_millis(10));
     }
@@ -1086,14 +1100,14 @@ fn a_hold_whose_lock_was_slow_to_answer_renews_in_time() {
 #[test]
 fn a_hold_whose_renewals_are_not_answered_lapses_before_its_lease_would_end() {
     let (_dir, store) = over(LEASING, &[("THEN", "silent")], quick());
-    let hold = store.hold(&[("worker", "lead")]).unwrap();
     let start = Instant::now();
+    let hold = store.hold(&[("worker", "lead")]).unwrap();
     assert_eq!(hold.check(), Ok(()));
     lapses(&hold);
-    // Before the far side, which counts the 300 ms from when it had the
+    // Before the far side, which counts the 3 s from when it had the
     // request, lets go.
     assert!(
-        start.elapsed() < Duration::from_millis(300),
+        start.elapsed() < Duration::from_secs(3),
         "{:?}",
         start.elapsed()
     );
@@ -1133,7 +1147,8 @@ fn a_hold_whose_connection_ends_lapses_at_once() {
 #[test]
 fn a_hold_another_wait_has_is_refused_with_what_the_far_side_said() {
     let said = r#"{"error":{"category":"held","message":"another wait is already picking up worker \"lead\""}}"#;
-    let (dir, store) = over(&holding("409 Conflict"), &[("ANSWER", said)], quick());
+    let script = format!("echo $$ > \"$LOG.pid\"\n{}", holding("409 Conflict"));
+    let (dir, store) = over(&script, &[("ANSWER", said)], quick());
     let error = store.hold(&[("worker", "lead")]).unwrap_err();
     assert_eq!(
         error,
@@ -1145,8 +1160,10 @@ fn a_hold_another_wait_has_is_refused_with_what_the_far_side_said() {
         error.to_string(),
         "another wait is already picking up worker \"lead\""
     );
-    // The child is let go, and not tried again.
-    assert!(logged(dir.path(), "end"), "{:?}", log(dir.path()));
+    // The child is let go, and not tried again: it has ended, and been
+    // reaped, by the time the refusal is given.
+    let ended = ended(log_pid(dir.path()));
+    assert!(matches!(ended, Err(rustix::io::Errno::CHILD)), "{ended:?}");
     assert_eq!(starts(dir.path()), 1);
 }
 
@@ -1179,23 +1196,21 @@ fn a_hold_with_no_answer_says_why() {
 /// killed at once never sees.
 #[test]
 fn a_write_whose_answer_timed_out_is_not_stored_later() {
-    let mut limits = quick();
-    limits.request = Duration::from_millis(50);
     let (dir, store) = over(
         &format!(
-            "{ENDS}read -r line && echo \"$line\" >> \"$LOG\" && cat >/dev/null \
+            "echo $$ > \"$LOG.pid\"\n{ENDS}read -r line && echo \"$line\" >> \"$LOG\" && cat >/dev/null \
              && echo stored >> \"$LOG\""
         ),
         &[],
-        limits,
+        quick(),
     );
     let written = store.create(&open(), &Writer::new(None));
     assert!(
         matches!(written, Err(StoreError::Store(Error::Transport { .. }))),
         "{written:?}"
     );
-    // The request reached it, and a child given its grace would have
-    // stored it by now, by far.
+    // The request reached it. A child given its grace would have stored it
+    // by the time it exits.
     assert!(
         logged(
             dir.path(),
@@ -1204,7 +1219,7 @@ fn a_write_whose_answer_timed_out_is_not_stored_later() {
         "{:?}",
         log(dir.path())
     );
-    thread::sleep(Duration::from_secs(1));
+    child_exited(dir.path());
     let lines = log(dir.path());
     for late in ["stored", "outlived"] {
         assert!(!lines.contains(&late.to_owned()), "{lines:?}");

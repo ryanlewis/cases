@@ -486,20 +486,26 @@ mod tests {
 
     #[test]
     fn over_http_a_hold_is_renewed_and_let_go_by_its_id_with_the_token() {
-        let (addr, seen) = far(300, (200, r#"{"lease_ms": @}"#));
+        let (addr, seen) = far(3000, (200, r#"{"lease_ms": @}"#));
+        let bearer = format!("Bearer {}", "t".repeat(32));
+        let renewal = format!("POST /s/lock/h1/renew {bearer}");
+        let renewals = || {
+            let seen = seen.lock().unwrap();
+            seen.iter().filter(|r| **r == renewal).count()
+        };
         let hold = client(&addr).hold("/s/lock", b"{}").unwrap();
-        // Renewed a third of the way through each lease, it outlives them.
-        thread::sleep(Duration::from_millis(700));
-        assert!(hold.left().unwrap().is_some());
+        // Renewed a third of the way through each lease, and good for two:
+        // it is good still after its second renewal is sent, when it would
+        // have lapsed without the first.
+        while renewals() < 2 {
+            assert!(hold.left().unwrap().is_some());
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(hold.check(), Ok(()));
         hold.release();
         assert!(hold.check().is_err());
         let seen = seen.lock().unwrap().clone();
-        let bearer = format!("Bearer {}", "t".repeat(32));
         assert_eq!(seen[0], format!("POST /s/lock {bearer}"));
-        let renewals = seen
-            .iter()
-            .filter(|r| *r == &format!("POST /s/lock/h1/renew {bearer}"));
-        assert!(renewals.count() >= 3, "{seen:?}");
         assert_eq!(
             seen.last().unwrap(),
             &format!("POST /s/lock/h1/release {bearer}")
@@ -509,13 +515,19 @@ mod tests {
     #[test]
     fn over_http_a_hold_whose_renewal_is_refused_has_lapsed() {
         let refusal = r#"{"error": {"category": "lapsed", "message": "no locks by this id"}}"#;
-        let (addr, _) = far(300, (409, refusal));
+        // Refused at 1 s, a second before it would lapse by itself.
+        let (addr, _) = far(3000, (409, refusal));
         let hold = client(&addr).hold("/s/lock", b"{}").unwrap();
-        thread::sleep(Duration::from_millis(300));
-        match hold.check() {
-            Err(Error::Lapsed { reason }) => assert_eq!(reason, "no locks by this id"),
-            other => panic!("{other:?}"),
-        }
+        let until = Instant::now() + Duration::from_secs(5);
+        let reason = loop {
+            match hold.check() {
+                Err(Error::Lapsed { reason }) => break reason,
+                Err(error) => panic!("{error:?}"),
+                Ok(()) => assert!(Instant::now() < until, "the hold never lapsed"),
+            }
+            thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(reason, "no locks by this id");
     }
 
     #[test]

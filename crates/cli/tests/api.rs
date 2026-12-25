@@ -1036,54 +1036,39 @@ fn a_stream_ends_when_its_page_goes_away() {
 /// when the message goes, so nothing is missed (IN-06).
 #[test]
 fn the_stream_holds_its_messages_a_second_apart() {
-    // A burst has to fit in the hold, or serve rightly sends a second
-    // message part way through it. How long three notes take depends on the
-    // load of the machine (under instrumented coverage with other builds
-    // running, over a second), so a run too slow to make a burst is tried
-    // again on a fresh serve. Only that precondition is retried: with the
-    // hold removed every note is a message of its own, and every run fails
-    // the checks on the gap.
-    const FAST: Duration = Duration::from_millis(500);
-    let mut bursts = Vec::new();
-    for _ in 0..5 {
-        let env = Env::new();
-        let id = env.open(&["--kind", "question", "--urgency", "today", "--title", "Q"]);
-        let serve = env.serve(&[]);
-        let version = serve.stream("", None).next();
-        let stream = serve.stream(&format!("?after={version}"), None);
-        // A read of the API reads the store at once, so the stream learns of
-        // each note as it is written: only the gap holds a message back.
-        let note = || {
-            env.write(&id, "agent", "note", r#"{"body": "More."}"#);
-            assert_eq!(serve.get("/v1/cases").status, 200);
-        };
-        note();
-        stream.next();
-        let first = Instant::now();
-        for _ in 0..3 {
-            note();
-        }
-        let burst = first.elapsed();
-        if burst >= FAST {
-            bursts.push(burst);
-            continue;
-        }
-        let last = stream.next();
-        let gap = first.elapsed();
-        assert!(
-            gap >= Duration::from_millis(900),
-            "a second message {gap:?} after the first"
-        );
-        assert_eq!(
-            last,
-            serve.stream("", None).next(),
-            "the message missed a write"
-        );
-        // The burst made one message.
-        stream.quiet(Duration::from_millis(1_200));
-        return;
+    let env = Env::new();
+    let id = env.open(&["--kind", "question", "--urgency", "today", "--title", "Q"]);
+    let serve = env.serve(&[]);
+    let version = serve.stream("", None).next();
+    let stream = serve.stream(&format!("?after={version}"), None);
+    // A read of the API reads the store at once, so the stream learns of
+    // each note as it is written: only the gap holds a message back.
+    let started = Instant::now();
+    for _ in 0..4 {
+        env.write(&id, "agent", "note", r#"{"body": "More."}"#);
+        assert_eq!(serve.get("/v1/cases").status, 200);
     }
-    panic!("no burst of three notes took under {FAST:?}: {bursts:?}");
+    let burst = started.elapsed();
+    let version = serve.stream("", None).next();
+    let mut messages = 1;
+    while stream.next() != version {
+        messages += 1;
+    }
+    let took = started.elapsed();
+    // Both bounds hold however long the notes took. The first message goes
+    // after the burst starts, and each other a second or more after the one
+    // before it.
+    assert!(
+        took >= Duration::from_secs(messages - 1),
+        "{messages} messages in {took:?}"
+    );
+    // So one goes for each second the burst took, and one as it starts; the
+    // next after it has the version as it is by then, and is the last.
+    assert!(
+        messages <= burst.as_secs() + 2,
+        "{messages} messages for a burst of {burst:?}"
+    );
+    stream.quiet(Duration::from_millis(1_200));
 }
 
 /// The notification feed: nothing for what was in the store when serve

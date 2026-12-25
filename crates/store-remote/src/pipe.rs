@@ -1272,7 +1272,8 @@ mod tests {
     }
 
     /// A pipe that is not stuck closes the child's stdin, and gives it its
-    /// grace to end as it will.
+    /// grace to end as it will. The child waits in its shell, not in a `cat`
+    /// of its own, so that one process has to run in the grace and not two.
     #[cfg(unix)]
     #[test]
     fn a_pipe_not_stuck_gives_its_child_time_to_end() {
@@ -1281,7 +1282,7 @@ mod tests {
         let ended = dir.path().join("ended");
         let dial = Arc::new(
             Dial::new("sh", "exec:sh")
-                .args(["-c", ": > \"$READY\"; cat > /dev/null; : > \"$ENDED\""])
+                .args(["-c", ": > \"$READY\"; read -r _; : > \"$ENDED\""])
                 .env("READY", &ready)
                 .env("ENDED", &ended),
         );
