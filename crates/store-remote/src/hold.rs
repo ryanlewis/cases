@@ -495,12 +495,13 @@ mod tests {
         };
         let hold = client(&addr).hold("/s/lock", b"{}").unwrap();
         // Renewed a third of the way through each lease, and good for two:
-        // it is good still at its second renewal, when it would have lapsed
-        // without the first.
+        // it is good still after its second renewal is sent, when it would
+        // have lapsed without the first.
         while renewals() < 2 {
             assert!(hold.left().unwrap().is_some());
             thread::sleep(Duration::from_millis(20));
         }
+        assert_eq!(hold.check(), Ok(()));
         hold.release();
         assert!(hold.check().is_err());
         let seen = seen.lock().unwrap().clone();

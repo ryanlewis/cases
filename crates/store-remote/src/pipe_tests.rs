@@ -932,13 +932,14 @@ fn a_hold_on_a_lease_renews_it_over_its_connection() {
     let start = Instant::now();
     let hold = store.hold(&[("worker", "lead")]).unwrap();
     // Good for two thirds of the lease, and renewed a third of the way in,
-    // so it is good still at its second renewal, when it would have lapsed
-    // without the first.
+    // so it is good still after its second renewal is sent, when it would
+    // have lapsed without the first.
     while renewals(dir.path()) < 2 {
         let left = hold.left().unwrap().unwrap();
         assert!(left <= Duration::from_secs(2), "{left:?}");
         thread::sleep(Duration::from_millis(20));
     }
+    assert_eq!(hold.check(), Ok(()));
     // Each a third of a lease after the last, and not sooner.
     assert!(
         start.elapsed() >= Duration::from_secs(2),
