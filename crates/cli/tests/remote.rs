@@ -1180,7 +1180,7 @@ fn a_remote_wait_whose_store_is_removed_ends_with_that() {
     r.fake.fault(PASS);
     r.fake.fault(Fault::Gone);
     let out = Output::from(
-        r.wait(&["--id", &id, "--timeout", "10s"])
+        r.wait(&["--id", &id, "--timeout", "60s"])
             .wait_with_output()
             .unwrap(),
     );

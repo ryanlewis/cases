@@ -2420,6 +2420,13 @@ mod tests {
             write(&mut case, Author::Agent, &pickup_by(by));
             assert_eq!(listening.took(&case), its_own, "{by:?}");
         }
+        // A pickup by no name is the session's of the worker the message
+        // went to, and not another's that shares a label with it.
+        let args = args_of(&["wait", "--pickup", "--worker", "w8", "--by", "w8"]);
+        let other = Listening::of(&args, None).unwrap();
+        let mut case = message_to_w9();
+        write(&mut case, Author::Agent, &pickup_by(""));
+        assert!(!other.took(&case));
     }
 
     /// A withdraw of a message this wait's session took is told once: not
@@ -2536,15 +2543,15 @@ mod tests {
     }
 
     /// At its timeout a wait ends with exit 2, which says that nothing came,
-    /// unless a pickup had no answer: a message may be picked up then, so it
-    /// ends with that failure, exit 1.
+    /// unless a pickup had no answer and no read has come since: the message
+    /// may be picked up, so it ends with that failure, exit 1.
     #[test]
     fn a_timeout_with_a_pickup_of_unknown_outcome_is_that_failure() {
         with_steady(|asked| {
             let args = as_w9();
             let listening = Listening::of(&args, None).unwrap();
             let late = Asked {
-                deadline: deadline(Duration::from_nanos(1)),
+                deadline: Some(Instant::now()),
                 ..*asked
             };
             let end = || {
