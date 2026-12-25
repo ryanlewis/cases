@@ -1169,6 +1169,27 @@ fn a_remote_wait_whose_first_read_fails_fails_at_once() {
     assert!(start.elapsed() < Duration::from_secs(10));
 }
 
+/// A held poll that fails for good, such as on a store removed while the
+/// wait goes on, ends the wait with that failure, exit 1: it is not ridden
+/// out, as an outage is, nor told as a timeout.
+#[test]
+fn a_remote_wait_whose_store_is_removed_ends_with_that() {
+    let r = Remote::new(&["me"]);
+    let id = r.open(Some(&r.ids[0]), "Removed under it");
+    // The first read, and then the first held poll.
+    r.fake.fault(PASS);
+    r.fake.fault(Fault::Gone);
+    let out = Output::from(
+        r.wait(&["--id", &id, "--timeout", "10s"])
+            .wait_with_output()
+            .unwrap(),
+    );
+    assert_eq!(out.code, 1, "{out:?}");
+    assert_eq!(holds(&r.fake).len(), 1, "{:?}", r.fake.lines());
+    assert!(out.stderr.contains("was removed"), "{out:?}");
+    assert!(!out.stderr.contains("goes on"), "{out:?}");
+}
+
 /// A 429 whose `Retry-After` runs past the timeout is not waited out: the
 /// wait tries once more at its timeout and, limited again, ends with that
 /// failure, exit 1, not as one that nothing came to.

@@ -2404,6 +2404,11 @@ mod tests {
         assert!(listening.later.borrow().is_empty());
     }
 
+    /// The arguments of a wait that listens as the worker `w9`.
+    fn as_w9() -> Args {
+        args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"])
+    }
+
     /// A pickup counts as this wait's session's by its `--by` or by any of
     /// its workers, and by no other name.
     #[test]
@@ -2422,7 +2427,7 @@ mod tests {
     #[test]
     fn a_withdraw_before_since_is_not_told_again() {
         with_steady(|asked| {
-            let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
+            let args = as_w9();
             let listening = Listening::of(&args, None).unwrap();
             let key = Key::new(1).unwrap();
             let mut case = message_to_w9();
@@ -2476,7 +2481,7 @@ mod tests {
     /// wait ends (AG-16).
     #[test]
     fn a_take_refused_after_an_unknown_pickup_says_whose_the_message_is() {
-        let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
+        let args = as_w9();
         // Takes the message as it was read, sent, once `came` is stored.
         let retake = |came: &[(Author, &str, Record)]| {
             let listening = Listening::of(&args, None).unwrap();
@@ -2521,7 +2526,7 @@ mod tests {
     #[test]
     fn a_take_the_store_fails_is_a_failure() {
         with_steady(|asked| {
-            let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
+            let args = as_w9();
             let listening = Listening::of(&args, None).unwrap();
             let key = Key::new(1).unwrap();
             let taken = listening.take(asked.ctx, key, &message_to_w9(), &mut HashSet::new());
@@ -2536,7 +2541,7 @@ mod tests {
     #[test]
     fn a_timeout_with_a_pickup_of_unknown_outcome_is_that_failure() {
         with_steady(|asked| {
-            let args = args_of(&["wait", "--pickup", "--worker", "w9", "--by", "w9"]);
+            let args = as_w9();
             let listening = Listening::of(&args, None).unwrap();
             let late = Asked {
                 deadline: deadline(Duration::from_nanos(1)),
