@@ -237,4 +237,24 @@ mod tests {
         let other = Error::from(io::Error::from(io::ErrorKind::PermissionDenied));
         assert!(!other.to_string().is_empty());
     }
+
+    /// As text is, JSON written to a stdout that has gone is quiet, and any
+    /// other failure of the write, such as a full disk, is said.
+    #[test]
+    fn json_that_cannot_be_written_is_said_unless_the_pipe_broke() {
+        struct Fails(io::ErrorKind);
+        impl io::Write for Fails {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(self.0.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let error = |kind| Error::from(serde_json::to_writer(Fails(kind), &1).unwrap_err());
+        assert_eq!(error(io::ErrorKind::BrokenPipe).to_string(), "");
+        let full = error(io::ErrorKind::StorageFull);
+        assert!(!full.to_string().is_empty());
+        assert_eq!(full.status(), Status::Failure);
+    }
 }

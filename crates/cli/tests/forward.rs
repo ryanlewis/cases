@@ -1038,9 +1038,14 @@ fn a_listening_wait_is_recorded_at_the_far_side() {
     let _ = waiting.kill();
     let _ = waiting.wait();
     assert_eq!(set.code, 0, "{set:?}");
-    // A worker with no wait is not listening.
+    // A worker with no wait is not listening, said as on a local store.
     let out = f.run(&["doing", "--worker", "nobody", "writing"]);
-    assert_ne!(out.code, 0, "{out:?}");
+    assert_eq!(out.code, 1, "{out:?}");
+    assert_eq!(
+        out.stderr,
+        "Error: \"nobody\" is not listening: a doing line needs a running \
+         cases wait --pickup --worker \"nobody\"\n"
+    );
 }
 
 #[test]
