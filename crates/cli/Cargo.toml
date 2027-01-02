@@ -56,7 +56,7 @@ getrandom = "0.4.3"
 # unzipped for a request that does not take gzip, and by the tests that
 # check them. Only the miniz_oxide backend, in Rust: the default
 # features would also lock zlib-rs, which is never built.
-flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+flate2 = { version = "=1.2.0", default-features = false, features = ["rust_backend"] }
 
 # SHA-256, for the token a kept list of a server's stores was read with
 # (SV-01). Only the `remote` feature uses it; the tests have their own
@@ -106,13 +106,13 @@ security-framework = { version = "=3.7.0", default-features = false, optional = 
 # leaving the JavaScript the browser runs. Pinned with `=`: oxc's API changes
 # between minor versions, so each bump is a deliberate one.
 [build-dependencies]
-oxc_allocator = "=0.164.0"
-oxc_ast = "=0.164.0"
-oxc_ast_visit = "=0.164.0"
-oxc_parser = "=0.164.0"
-oxc_span = "=0.164.0"
+oxc_allocator = "=0.165.1"
+oxc_ast = "=0.165.1"
+oxc_ast_visit = "=0.165.1"
+oxc_parser = "=0.165.1"
+oxc_span = "=0.165.1"
 # build.rs gzips the inbox's scripts and stylesheet.
-flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+flate2 = { version = "=1.2.0", default-features = false, features = ["rust_backend"] }
 
 [dev-dependencies]
 # The store vectors' runner, for a forwarded store through dial-stdio.
@@ -129,11 +129,11 @@ tempfile = "=3.27.0"
 tokio = { version = "=1.55.1", features = ["io-util", "macros", "rt", "test-util"] }
 # The type strip's own tests (tests/strip.rs), and the check that what the
 # page serves is JavaScript. The same pins as the build's.
-oxc_allocator = "=0.164.0"
-oxc_ast = "=0.164.0"
-oxc_ast_visit = "=0.164.0"
-oxc_parser = "=0.164.0"
-oxc_span = "=0.164.0"
+oxc_allocator = "=0.165.1"
+oxc_ast = "=0.165.1"
+oxc_ast_visit = "=0.165.1"
+oxc_parser = "=0.165.1"
+oxc_span = "=0.165.1"
 
 [lints]
 workspace = true
